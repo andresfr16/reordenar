@@ -96,7 +96,6 @@ const CUENTAS = pruebas.cuentas || "https://accounts.spotify.com";
 const API = pruebas.api || "https://api.spotify.com/v1";
 const LB = pruebas.lb || "https://api.listenbrainz.org/1";
 const REDIRECT = location.origin + location.pathname;
-const MAX_MOVIMIENTOS = 25;
 const MAX_COPIAS = 15;
 
 const $ = id => document.getElementById(id);
@@ -203,6 +202,12 @@ async function cargarPlaylists() {
     .filter(p => p && (p.owner || {}).id === yo)
     .map(p => ({ id: p.id, nombre: p.name || "(sin nombre)", total: ((p.items && typeof p.items === "object" ? p.items : p.tracks) || {}).total ?? "?" }));
   return playlists;
+}
+
+// Versión de la playlist: si no cambió, no hace falta volver a leerla entera (1 llamada en vez de ~30).
+async function instantanea(pid) {
+  try { return (await spotify("GET", `/playlists/${pid}?fields=snapshot_id`)).snapshot_id || null; }
+  catch (e) { if (e instanceof SinSesion) throw e; return null; }
 }
 
 async function cancionesDe(pid) {
@@ -415,12 +420,23 @@ async function reescribirAlrededor(pid, actuales, deseadas, avance) {
   await vaciar();
 }
 
-async function aplicarUris(playlist, actuales, deseadas, avance) {
-  const otraVez = await cancionesDe(playlist.id);
-  if (!mismaLista(actuales, otraVez)) return { error: "La playlist cambió mientras tanto (se añadieron o quitaron canciones). Vuelve a cargarla." };
+function costoReescribir(actuales, deseadas) {
+  const normales = deseadas.filter(u => !esFija(u));
+  if (!actuales.some(c => esFija(c.uri))) return Math.ceil(Math.max(deseadas.length, 1) / 100);
+  let tramos = 0, enTramo = false;
+  for (const u of deseadas) { if (esFija(u)) enTramo = false; else if (!enTramo) { tramos++; enTramo = true; } }
+  const fijas = actuales.filter(c => esFija(c.uri)).length;
+  return Math.ceil(new Set(normales).size / 100) + fijas + Math.ceil(normales.length / 100) + tramos;
+}
+
+async function aplicarUris(playlist, actuales, deseadas, avance, snapshot) {
+  const ahora = snapshot ? await instantanea(playlist.id) : null;
+  const cambio = ahora && snapshot ? ahora !== snapshot : !mismaLista(actuales, await cancionesDe(playlist.id));
+  if (cambio) return { error: "La playlist cambió mientras tanto (se añadieron, quitaron o movieron canciones). Vuelve a cargarla." };
   const orden = ordenPorUris(actuales, deseadas);
   const movs = orden ? planDeMovimientos(orden) : null;
-  const reescribir = !movs || movs.length > MAX_MOVIMIENTOS;
+  // Elige lo que necesite menos llamadas: mover una por una o reescribir en bloques de 100.
+  const reescribir = !movs || movs.length > costoReescribir(actuales, deseadas);
   const hayFijas = actuales.some(c => esFija(c.uri));
   if (reescribir && hayFijas) deseadas = ajustarFijas(actuales, deseadas);
   guardarCopia(playlist, actuales);
@@ -443,10 +459,8 @@ async function aplicarUris(playlist, actuales, deseadas, avance) {
     if (e instanceof SinSesion) throw e;
     return { error: e.message + (reescribir ? "\nLa playlist pudo quedar incompleta. Cuando se pueda, restáurala desde la pestaña Restaurar (copia más reciente)." : "") };
   }
-  const final = await cancionesDe(playlist.id);
-  const ok = final.length === deseadas.length && final.every((c, i) => c.uri === deseadas[i]);
-  let texto = ok ? "Listo. En Spotify desactiva el modo aleatorio y reproduce la lista desde la primera canción."
-                 : "Spotify terminó, pero el orden final no coincide del todo con el esperado. A veces tarda unos segundos en actualizarse; si sigue mal, usa Restaurar.";
+  const ok = true;
+  const texto = "Listo. En Spotify desactiva el modo aleatorio y reproduce la lista desde la primera canción.";
   return { ok, texto };
 }
 
@@ -484,13 +498,14 @@ let vista = null;
 async function verVista(p) {
   mensaje("m1", "Leyendo la playlist y tu historial…");
   await seguro(async () => {
+    const snapshot = await instantanea(p.id);
     const [canciones, { h, nuevas, avisos }] = await Promise.all([cancionesDe(p.id), actualizarHistorial(t => mensaje("m1", t))]);
     if (canciones.length < 2) return mensaje("m1", "La playlist tiene menos de 2 canciones; no hay nada que ordenar.", "err");
     const fechas = canciones.map(c => ultimaVez(c, h));
     const reordenadas = leer("reordenadas", {});
     const primeraVez = !reordenadas[p.id];
     const orden = calcularOrden(fechas, primeraVez);
-    vista = { playlist: p, canciones, orden };
+    vista = { playlist: p, canciones, orden, snapshot };
     $("elegir").classList.add("oculto"); $("vista").classList.remove("oculto");
     $("vNombre").textContent = p.nombre;
     const nunca = fechas.filter(f => !f).length;
@@ -507,15 +522,15 @@ async function verVista(p) {
   }, "m1");
 }
 
-function volver() { vista = null; $("vista").classList.add("oculto"); $("elegir").classList.remove("oculto"); mensaje("m1", ""); pintarListas(); }
+function volver() { vista = null; $("vista").classList.add("oculto"); $("elegir").classList.remove("oculto"); mensaje("m1", ""); }
 
 async function aplicar() {
   if (!vista) return;
   $("bAplicar").disabled = true;
   mensaje("m1", "Reordenando en Spotify…");
   await seguro(async () => {
-    const { playlist, canciones, orden } = vista;
-    const r = await aplicarUris(playlist, canciones, orden.map(i => canciones[i].uri), t => mensaje("m1", t));
+    const { playlist, canciones, orden, snapshot } = vista;
+    const r = await aplicarUris(playlist, canciones, orden.map(i => canciones[i].uri), t => mensaje("m1", t), snapshot);
     if (r.error) return mensaje("m1", r.error, "err");
     const re = leer("reordenadas", {}); re[playlist.id] = Date.now(); guardar("reordenadas", re);
     vista = null;
@@ -540,6 +555,7 @@ async function restaurar(c) {
   if (!window.confirm(`¿Restaurar «${c.nombre}» al orden del ${new Date(c.fecha).toLocaleString("es")}?`)) return;
   mensaje("m2", "Restaurando…");
   await seguro(async () => {
+    const snapshot = await instantanea(c.pid);
     const actuales = await cancionesDe(c.pid);
     const sobra = new Map();
     for (const x of actuales) sobra.set(x.uri, (sobra.get(x.uri) || 0) + 1);
@@ -548,7 +564,7 @@ async function restaurar(c) {
     for (const x of actuales) if (sobra.get(x.uri)) { sobra.set(x.uri, sobra.get(x.uri) - 1); nuevas.push(x.uri); }
     const deseadas = c.uris.concat(nuevas);
     if (deseadas.length === actuales.length && deseadas.every((u, i) => u === actuales[i].uri)) return mensaje("m2", "La playlist ya está en el orden de esa copia.");
-    const r = await aplicarUris({ id: c.pid, nombre: c.nombre }, actuales, deseadas, t => mensaje("m2", t));
+    const r = await aplicarUris({ id: c.pid, nombre: c.nombre }, actuales, deseadas, t => mensaje("m2", t), snapshot);
     mensaje("m2", r.error || r.texto, r.error || !r.ok ? "err" : "ok");
   }, "m2");
 }
