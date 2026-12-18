@@ -368,22 +368,66 @@ function guardarCopia(playlist, canciones) {
   }
 }
 
+// Archivos locales y canciones que ya no existen: Spotify no deja volver a añadirlos, así que nunca se quitan.
+const esFija = u => !u || u.startsWith("spotify:local:");
+
+function ajustarFijas(actuales, deseadas) {
+  // Las fijas de la lista deseada deben ser exactamente las que hay ahora (pasa al restaurar copias viejas).
+  const hay = new Map();
+  for (const c of actuales) if (esFija(c.uri)) hay.set(c.uri, (hay.get(c.uri) || 0) + 1);
+  const res = [];
+  for (const u of deseadas) {
+    if (!esFija(u)) { res.push(u); continue; }
+    if (hay.get(u)) { hay.set(u, hay.get(u) - 1); res.push(u); }
+  }
+  for (const c of actuales) if (esFija(c.uri) && hay.get(c.uri)) { hay.set(c.uri, hay.get(c.uri) - 1); res.push(c.uri); }
+  return res;
+}
+
+async function reescribirAlrededor(pid, actuales, deseadas, avance) {
+  // 1. Quita todas las canciones normales; quedan solo las fijas.
+  const quitar = [...new Set(actuales.map(c => c.uri).filter(u => !esFija(u)))];
+  for (let i = 0; i < quitar.length; i += 100) {
+    await spotify("DELETE", `/playlists/${pid}/items`, { items: quitar.slice(i, i + 100).map(uri => ({ uri })) });
+    avance(`Preparando… ${Math.min(i + 100, quitar.length)} de ${quitar.length}`);
+  }
+  // 2. Ordena las fijas entre sí.
+  const fijasAhora = actuales.filter(c => esFija(c.uri));
+  const orden = ordenPorUris(fijasAhora, deseadas.filter(esFija));
+  for (const [ini, antes] of planDeMovimientos(orden)) {
+    await spotify("PUT", `/playlists/${pid}/items`, { range_start: ini, insert_before: antes, range_length: 1 });
+  }
+  // 3. Inserta las demás alrededor de las fijas, en bloques de 100.
+  const total = deseadas.filter(u => !esFija(u)).length;
+  let pos = 0, hechas = 0, tramo = [];
+  const vaciar = async () => {
+    for (let i = 0; i < tramo.length; i += 100) {
+      const bloque = tramo.slice(i, i + 100);
+      await spotify("POST", `/playlists/${pid}/items`, { uris: bloque, position: pos });
+      pos += bloque.length; hechas += bloque.length;
+      avance(`Escribiendo… ${hechas} de ${total} canciones`);
+    }
+    tramo = [];
+  };
+  for (const u of deseadas) {
+    if (esFija(u)) { await vaciar(); pos++; } else tramo.push(u);
+  }
+  await vaciar();
+}
+
 async function aplicarUris(playlist, actuales, deseadas, avance) {
   const otraVez = await cancionesDe(playlist.id);
   if (!mismaLista(actuales, otraVez)) return { error: "La playlist cambió mientras tanto (se añadieron o quitaron canciones). Vuelve a cargarla." };
   const orden = ordenPorUris(actuales, deseadas);
   const movs = orden ? planDeMovimientos(orden) : null;
   const reescribir = !movs || movs.length > MAX_MOVIMIENTOS;
-  let perdidas = 0;
-  if (reescribir) {
-    const locales = deseadas.filter(u => u && u.startsWith("spotify:local:")).length;
-    if (locales) return { error: `La playlist tiene ${locales} archivos locales, y Spotify no permite volver a añadirlos desde un programa. Quítalos e inténtalo de nuevo.` };
-    perdidas = deseadas.filter(u => !u).length;
-    deseadas = deseadas.filter(u => u);
-  }
+  const hayFijas = actuales.some(c => esFija(c.uri));
+  if (reescribir && hayFijas) deseadas = ajustarFijas(actuales, deseadas);
   guardarCopia(playlist, actuales);
   try {
-    if (reescribir) {
+    if (reescribir && hayFijas) {
+      await reescribirAlrededor(playlist.id, actuales, deseadas, avance);
+    } else if (reescribir) {
       for (let i = 0; i < deseadas.length || i === 0; i += 100) {
         const bloque = deseadas.slice(i, i + 100);
         await spotify(i === 0 ? "PUT" : "POST", `/playlists/${playlist.id}/items`, { uris: bloque });
@@ -403,7 +447,6 @@ async function aplicarUris(playlist, actuales, deseadas, avance) {
   const ok = final.length === deseadas.length && final.every((c, i) => c.uri === deseadas[i]);
   let texto = ok ? "Listo. En Spotify desactiva el modo aleatorio y reproduce la lista desde la primera canción."
                  : "Spotify terminó, pero el orden final no coincide del todo con el esperado. A veces tarda unos segundos en actualizarse; si sigue mal, usa Restaurar.";
-  if (perdidas) texto += `\n${perdidas} canciones que ya no existen en Spotify se quitaron de la lista.`;
   return { ok, texto };
 }
 
