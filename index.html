@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121212">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icono.svg">
+<title>Reordenar playlists</title>
+<style>
+:root{--bg:#121212;--panel:#1e1e1e;--txt:#f2f2f2;--sub:#a7a7a7;--acc:#1db954;--err:#f15e6c;--line:#2e2e2e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.45 system-ui,"Segoe UI",Roboto,sans-serif}
+main{max-width:820px;margin:0 auto;padding:20px 16px calc(40px + env(safe-area-inset-bottom))}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:18px;margin:0 0 12px}.sub{color:var(--sub);font-size:14px}
+.panel{background:var(--panel);border-radius:12px;padding:16px;margin-top:16px}
+button,.btn{background:var(--acc);color:#000;border:0;border-radius:999px;padding:12px 20px;font-weight:700;font-size:15px;cursor:pointer;text-decoration:none;display:inline-block}
+button.sec{background:transparent;color:var(--txt);border:1px solid #555}
+button:disabled{opacity:.5}
+input{background:#2a2a2a;border:1px solid #444;color:var(--txt);border-radius:8px;padding:12px;width:100%;font:inherit}
+.fila{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.lista button.pl{display:flex;justify-content:space-between;gap:12px;width:100%;background:transparent;color:var(--txt);border-radius:8px;padding:12px;font-weight:500;text-align:left}
+.lista button.pl:hover,.lista button.pl:active{background:#2a2a2a}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-space:nowrap;text-align:right}
+.tabla{max-height:55vh;overflow:auto;margin:12px 0}
+.msg{white-space:pre-wrap;background:#262626;border-radius:8px;padding:12px;margin-top:12px;font-size:14px}
+.err{color:var(--err)}.ok{color:var(--acc)}.oculto{display:none!important}
+.tabs{display:flex;gap:8px;margin-top:16px;overflow-x:auto}
+.tabs button{background:transparent;color:var(--sub);border:1px solid #444;white-space:nowrap}
+.tabs button.on{background:var(--txt);color:#000;border-color:var(--txt)}
+</style>
+</head>
+<body>
+<main>
+  <div class="fila" style="justify-content:space-between">
+    <div><h1>Reordenar playlists</h1>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente.</div></div>
+  </div>
+  <div id="aviso"></div>
+
+  <section id="pasoLogin" class="panel oculto">
+    <h2>Conecta tu cuenta de Spotify</h2>
+    <p class="sub">Spotify te pedirá permiso y luego volverás a esta página.</p>
+    <button onclick="login()">Conectar con Spotify</button>
+  </section>
+
+  <div id="app" class="oculto">
+    <div class="tabs">
+      <button id="t1" class="on" onclick="pestana(1)">Reordenar</button>
+      <button id="t2" onclick="pestana(2)">Restaurar</button>
+      <button id="t3" onclick="pestana(3)">Historial</button>
+    </div>
+
+    <section id="p1" class="panel">
+      <div id="elegir"><h2>Elige una playlist</h2><div id="listas" class="lista sub">Cargando…</div></div>
+      <div id="vista" class="oculto">
+        <div class="fila" style="justify-content:space-between"><h2 id="vNombre" style="margin:0"></h2>
+          <button class="sec" onclick="volver()">← Otra</button></div>
+        <p id="vResumen" class="sub"></p>
+        <div class="tabla"><table><tbody id="vFilas"></tbody></table></div>
+        <button id="bAplicar" onclick="aplicar()">Aplicar este orden en Spotify</button>
+        <p class="sub">Antes se guarda una copia del orden actual en este dispositivo.</p>
+      </div>
+      <div id="m1"></div>
+    </section>
+
+    <section id="p2" class="panel oculto">
+      <h2>Restaurar desde una copia</h2>
+      <p class="sub">Copias guardadas en este dispositivo cada vez que reordenaste una playlist.</p>
+      <div id="copias" class="lista"></div><div id="m2"></div>
+    </section>
+
+    <section id="p3" class="panel oculto">
+      <h2>ListenBrainz</h2>
+      <p class="sub">ListenBrainz guarda lo que escuchas en Spotify desde cualquier dispositivo. Cada vez que cargas una
+      playlist, esta página descarga lo nuevo. Además usa tus últimas 50 reproducciones de Spotify.</p>
+      <div class="fila"><input id="lbUser" placeholder="Tu usuario de ListenBrainz" style="flex:1" autocapitalize="off" autocorrect="off">
+        <button id="bLb" onclick="guardarLb()">Guardar y probar</button></div>
+      <p id="lbEstado" class="sub"></p><div id="m3"></div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
+      <button class="sec" onclick="salir()">Cerrar sesión de Spotify en este dispositivo</button>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- configuración
+const CLIENT_ID = "133e9b44897941a7864068d0923b5669";
+const SCOPES = "user-read-recently-played playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public";
+const pruebas = location.hostname === "127.0.0.1" ? JSON.parse(localStorage.getItem("pruebas") || "{}") : {};  // solo para pruebas locales
+const CUENTAS = pruebas.cuentas || "https://accounts.spotify.com";
+const API = pruebas.api || "https://api.spotify.com/v1";
+const LB = pruebas.lb || "https://api.listenbrainz.org/1";
+const REDIRECT = location.origin + location.pathname;
+const MAX_MOVIMIENTOS = 25;
+const MAX_COPIAS = 15;
+
+const $ = id => document.getElementById(id);
+const guardar = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+const leer = (k, def) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? def; } catch { return def; } };
+const esperar = ms => new Promise(r => setTimeout(r, ms));
+function esc(t) { const d = document.createElement("div"); d.textContent = t ?? ""; return d.innerHTML; }
+function mensaje(donde, texto, tipo) { $(donde).innerHTML = texto ? `<div class="msg ${tipo || ""}">${esc(texto)}</div>` : ""; }
+class SinSesion extends Error {}
+
+// ---------------------------------------------------------------- inicio de sesión (PKCE)
+function b64url(bytes) { return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+function aleatorio(n) { return b64url(crypto.getRandomValues(new Uint8Array(n))); }
+
+async function login() {
+  const verificador = aleatorio(64), estado = aleatorio(16);
+  const reto = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verificador)));
+  sessionStorage.setItem("pkce", JSON.stringify({ verificador, estado }));
+  location.href = CUENTAS + "/authorize?" + new URLSearchParams({
+    client_id: CLIENT_ID, response_type: "code", redirect_uri: REDIRECT,
+    code_challenge_method: "S256", code_challenge: reto, scope: SCOPES, state: estado,
+  });
+}
+
+async function pedirToken(datos) {
+  const r = await fetch(CUENTAS + "/api/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: CLIENT_ID, ...datos }),
+  });
+  if (!r.ok) throw new SinSesion("Spotify rechazó el inicio de sesión (" + r.status + ").");
+  const tok = await r.json();
+  tok.expira = Date.now() + (tok.expires_in || 3600) * 1000 - 60000;
+  return tok;
+}
+
+async function terminarLogin(q) {
+  history.replaceState(null, "", REDIRECT);
+  if (q.get("error")) throw new Error(`Spotify no autorizó el acceso (${q.get("error")}). Revisa que la Redirect URI ${REDIRECT} esté en tu app de Spotify.`);
+  const pkce = JSON.parse(sessionStorage.getItem("pkce") || "null");
+  sessionStorage.removeItem("pkce");
+  if (!pkce || pkce.estado !== q.get("state")) throw new Error("La respuesta de Spotify no coincide con la solicitud. Vuelve a intentarlo.");
+  const tok = await pedirToken({ grant_type: "authorization_code", code: q.get("code"), redirect_uri: REDIRECT, code_verifier: pkce.verificador });
+  guardar("token", tok);
+}
+
+let renovando = null;
+async function token() {
+  let tok = leer("token", null);
+  if (!tok) throw new SinSesion();
+  if (Date.now() > tok.expira) {
+    renovando = renovando || pedirToken({ grant_type: "refresh_token", refresh_token: tok.refresh_token })
+      .then(nuevo => { nuevo.refresh_token = nuevo.refresh_token || tok.refresh_token; guardar("token", nuevo); return nuevo; })
+      .catch(e => { localStorage.removeItem("token"); throw new SinSesion(); })
+      .finally(() => { renovando = null; });
+    tok = await renovando;
+  }
+  return tok.access_token;
+}
+
+// ---------------------------------------------------------------- Spotify
+async function spotify(metodo, ruta, cuerpo) {
+  const url = ruta.startsWith("http") ? ruta : API + ruta;
+  for (let intento = 0; intento < 6; intento++) {
+    let r;
+    try {
+      r = await fetch(url, { method: metodo, headers: { Authorization: "Bearer " + await token(), "Content-Type": "application/json" },
+                             body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo) });
+    } catch (e) {
+      if (e instanceof SinSesion) throw e;
+      if (intento < 5) { await esperar(3000); continue; }
+      throw new Error("No hay conexión con Spotify.");
+    }
+    if (r.ok) { const t = await r.text(); return t.trim() ? JSON.parse(t) : {}; }
+    if (r.status === 429) {
+      const s = parseInt(r.headers.get("Retry-After") || "5", 10);
+      if (s > 120) {
+        const h = s / 3600;
+        throw new Error(`Spotify bloqueó temporalmente la app por hacer demasiadas peticiones. Hay que esperar unas ${h >= 1.5 ? Math.round(h) + " horas" : Math.round(s / 60) + " minutos"}.`);
+      }
+      await esperar((s + 1) * 1000); continue;
+    }
+    if (r.status === 401 && intento === 0) { const t = leer("token", null); if (t) { t.expira = 0; guardar("token", t); } continue; }
+    if (r.status >= 500 && intento < 5) { await esperar(2000 + intento * 2000); continue; }
+    const detalle = (await r.text()).slice(0, 300);
+    throw new Error(`Spotify respondió con error ${r.status}: ${detalle}`);
+  }
+  throw new Error("Spotify no respondió después de varios intentos.");
+}
+
+async function paginar(ruta) {
+  const todo = [];
+  let datos = await spotify("GET", ruta);
+  while (true) {
+    todo.push(...(datos.items || []));
+    if (!datos.next) return todo;
+    datos = await spotify("GET", datos.next);
+  }
+}
+
+let yo = null, playlists = [];
+async function cargarPlaylists() {
+  yo = yo || (await spotify("GET", "/me")).id;
+  playlists = (await paginar("/me/playlists?limit=50"))
+    .filter(p => p && (p.owner || {}).id === yo)
+    .map(p => ({ id: p.id, nombre: p.name || "(sin nombre)", total: ((p.items && typeof p.items === "object" ? p.items : p.tracks) || {}).total ?? "?" }));
+  return playlists;
+}
+
+async function cancionesDe(pid) {
+  return (await paginar(`/playlists/${pid}/items?limit=50`)).map(e => {
+    const o = e && (e.item || e.track);
+    if (o && o.uri) {
+      let artistas = (o.artists || []).map(a => a.name || "");
+      if (!artistas.length && o.show) artistas = [o.show.name || ""];
+      return { uri: o.uri, nombre: o.name || "", artistas };
+    }
+    return { uri: null, nombre: "(no disponible)", artistas: [] };
+  });
+}
+
+// ---------------------------------------------------------------- historial
+// Se guarda solo la última vez que sonó cada canción (por identificador y por artista+nombre).
+const claveNombre = (artista, cancion) => (artista || "").trim().toLowerCase() + "\u0001" + (cancion || "").trim().toLowerCase();
+function anotar(h, uri, artista, nombre, ts) {
+  if (uri && ts > (h.porUri[uri] || 0)) h.porUri[uri] = ts;
+  if (nombre) { const k = claveNombre(artista, nombre); if (ts > (h.porNombre[k] || 0)) h.porNombre[k] = ts; }
+}
+function historial() { return leer("historial", { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 }); }
+
+function uriDeEscucha(meta) {
+  const info = meta.additional_info || {};
+  for (const v of [info.spotify_id, info.origin_url]) {
+    if (v && v.includes("open.spotify.com/track/")) return "spotify:track:" + v.split("/track/")[1].split(/[?/]/)[0];
+  }
+  return "";
+}
+
+async function listenbrainz(ruta, params) {
+  for (let intento = 0; intento < 5; intento++) {
+    let r;
+    try { r = await fetch(LB + ruta + "?" + new URLSearchParams(params)); }
+    catch (e) { if (intento < 4) { await esperar(3000); continue; } throw new Error("No hay conexión con ListenBrainz."); }
+    if (r.ok) return r.json();
+    if (r.status === 404) throw new Error("No existe ese usuario de ListenBrainz.");
+    if ((r.status === 429 || r.status >= 500) && intento < 4) { await esperar((parseInt(r.headers.get("X-RateLimit-Reset-In") || "3", 10) + 1) * 1000); continue; }
+    throw new Error("ListenBrainz respondió con error " + r.status + ".");
+  }
+  throw new Error("ListenBrainz no respondió después de varios intentos.");
+}
+
+async function actualizarListenBrainz(h, avance) {
+  if (!h.lbUsuario) return 0;
+  const ruta = `/user/${encodeURIComponent(h.lbUsuario)}/listens`;
+  let hasta = null, nuevas = 0, masReciente = h.lbDesde;
+  while (true) {
+    const params = { count: 100 };
+    if (hasta) params.max_ts = hasta;
+    const escuchas = ((await listenbrainz(ruta, params)).payload || {}).listens || [];
+    if (!escuchas.length) break;
+    let llego = false;
+    for (const x of escuchas) {
+      const ts = x.listened_at || 0;
+      if (ts <= h.lbDesde) { llego = true; continue; }
+      const m = x.track_metadata || {};
+      anotar(h, uriDeEscucha(m), m.artist_name, m.track_name, ts);
+      masReciente = Math.max(masReciente, ts);
+      nuevas++;
+    }
+    const minimo = Math.min(...escuchas.map(x => x.listened_at || 0));
+    if (llego || (hasta && minimo >= hasta)) break;
+    hasta = minimo;
+    if (avance) avance(`Descargando de ListenBrainz… ${nuevas} escuchas`);
+  }
+  h.lbDesde = masReciente;
+  h.lbTotal += nuevas;
+  return nuevas;
+}
+
+async function actualizarHistorial(avance) {
+  const h = historial();
+  const avisos = [];
+  try {
+    const datos = await spotify("GET", "/me/player/recently-played?limit=50");
+    for (const x of datos.items || []) {
+      const t = x.track || x.item;
+      if (t && t.uri) anotar(h, t.uri, ((t.artists || [])[0] || {}).name, t.name, Math.floor(Date.parse(x.played_at) / 1000));
+    }
+  } catch (e) { if (e instanceof SinSesion) throw e; avisos.push("No pude leer tus reproducciones recientes de Spotify: " + e.message); }
+  let nuevas = 0;
+  try { nuevas = await actualizarListenBrainz(h, avance); }
+  catch (e) { avisos.push("No pude leer ListenBrainz: " + e.message); }
+  guardar("historial", h);
+  if (!h.lbUsuario) avisos.push("Sin ListenBrainz solo se usan tus últimas 50 reproducciones. Conéctalo en la pestaña Historial.");
+  return { h, nuevas, avisos };
+}
+
+function ultimaVez(c, h) {
+  if (!c.uri) return 0;
+  let mejor = h.porUri[c.uri] || 0;
+  for (const a of c.artistas.slice(0, 3)) mejor = Math.max(mejor, h.porNombre[claveNombre(a, c.nombre)] || 0);
+  return mejor;
+}
+
+function fechaLegible(ts) {
+  if (!ts) return "nunca";
+  const d = new Date(ts * 1000), hoy = new Date();
+  const opc = d.getFullYear() === hoy.getFullYear() ? { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }
+                                                     : { day: "numeric", month: "short", year: "numeric" };
+  return d.toLocaleString("es", opc);
+}
+
+// ---------------------------------------------------------------- orden
+function mezclar(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+function calcularOrden(fechas, primeraVez) {
+  const nunca = fechas.map((f, i) => f ? -1 : i).filter(i => i >= 0);
+  if (primeraVez) mezclar(nunca);
+  const escuchadas = fechas.map((f, i) => f ? i : -1).filter(i => i >= 0).sort((a, b) => fechas[a] - fechas[b] || a - b);
+  return nunca.concat(escuchadas);
+}
+
+function quietas(rango) {   // subsecuencia creciente más larga: canciones que no hace falta mover
+  const colas = [], idx = [], previo = new Array(rango.length).fill(-1);
+  rango.forEach((v, pos) => {
+    let lo = 0, hi = colas.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (colas[m] < v) lo = m + 1; else hi = m; }
+    colas[lo] = v; idx[lo] = pos; previo[pos] = lo > 0 ? idx[lo - 1] : -1;
+  });
+  const res = new Set();
+  let p = idx.length ? idx[idx.length - 1] : -1;
+  while (p !== -1) { res.add(p); p = previo[p]; }
+  return res;
+}
+
+function planDeMovimientos(orden) {
+  const rango = new Array(orden.length);
+  orden.forEach((orig, r) => { rango[orig] = r; });
+  const colocadas = quietas(rango), lista = orden.map((_, i) => i), movs = [];
+  orden.forEach((orig, r) => {
+    if (colocadas.has(orig)) return;
+    const pos = lista.indexOf(orig);
+    lista.splice(pos, 1);
+    let anterior = null;
+    for (let j = r - 1; j >= 0; j--) if (colocadas.has(orden[j])) { anterior = orden[j]; break; }
+    const destino = anterior === null ? 0 : lista.indexOf(anterior) + 1;
+    lista.splice(destino, 0, orig);
+    if (destino !== pos) movs.push([pos, destino < pos ? destino : destino + 1]);
+    colocadas.add(orig);
+  });
+  return movs;
+}
+
+function ordenPorUris(actuales, deseadas) {
+  const libres = new Map();
+  actuales.forEach((c, i) => { if (!libres.has(c.uri)) libres.set(c.uri, []); libres.get(c.uri).push(i); });
+  const orden = [];
+  for (const u of deseadas) { const p = libres.get(u); if (!p || !p.length) return null; orden.push(p.shift()); }
+  return orden.length === actuales.length ? orden : null;
+}
+
+const mismaLista = (a, b) => a.length === b.length && a.every((c, i) => c.uri === b[i].uri);
+
+function guardarCopia(playlist, canciones) {
+  const copias = leer("copias", []);
+  copias.unshift({ id: Date.now(), pid: playlist.id, nombre: playlist.nombre, fecha: new Date().toISOString(), uris: canciones.map(c => c.uri) });
+  while (copias.length) {
+    try { guardar("copias", copias.slice(0, MAX_COPIAS)); return; }
+    catch (e) { copias.pop(); if (copias.length <= 1) throw new Error("No hay espacio en este navegador para guardar la copia de seguridad."); }
+  }
+}
+
+async function aplicarUris(playlist, actuales, deseadas, avance) {
+  const otraVez = await cancionesDe(playlist.id);
+  if (!mismaLista(actuales, otraVez)) return { error: "La playlist cambió mientras tanto (se añadieron o quitaron canciones). Vuelve a cargarla." };
+  const orden = ordenPorUris(actuales, deseadas);
+  const movs = orden ? planDeMovimientos(orden) : null;
+  const reescribir = !movs || movs.length > MAX_MOVIMIENTOS;
+  let perdidas = 0;
+  if (reescribir) {
+    const locales = deseadas.filter(u => u && u.startsWith("spotify:local:")).length;
+    if (locales) return { error: `La playlist tiene ${locales} archivos locales, y Spotify no permite volver a añadirlos desde un programa. Quítalos e inténtalo de nuevo.` };
+    perdidas = deseadas.filter(u => !u).length;
+    deseadas = deseadas.filter(u => u);
+  }
+  guardarCopia(playlist, actuales);
+  try {
+    if (reescribir) {
+      for (let i = 0; i < deseadas.length || i === 0; i += 100) {
+        const bloque = deseadas.slice(i, i + 100);
+        await spotify(i === 0 ? "PUT" : "POST", `/playlists/${playlist.id}/items`, { uris: bloque });
+        avance(`Escribiendo… ${Math.min(i + 100, deseadas.length)} de ${deseadas.length} canciones`);
+      }
+    } else {
+      for (let n = 0; n < movs.length; n++) {
+        await spotify("PUT", `/playlists/${playlist.id}/items`, { range_start: movs[n][0], insert_before: movs[n][1], range_length: 1 });
+        avance(`Moviendo… ${n + 1} de ${movs.length} canciones`);
+      }
+    }
+  } catch (e) {
+    if (e instanceof SinSesion) throw e;
+    return { error: e.message + (reescribir ? "\nLa playlist pudo quedar incompleta. Cuando se pueda, restáurala desde la pestaña Restaurar (copia más reciente)." : "") };
+  }
+  const final = await cancionesDe(playlist.id);
+  const ok = final.length === deseadas.length && final.every((c, i) => c.uri === deseadas[i]);
+  let texto = ok ? "Listo. En Spotify desactiva el modo aleatorio y reproduce la lista desde la primera canción."
+                 : "Spotify terminó, pero el orden final no coincide del todo con el esperado. A veces tarda unos segundos en actualizarse; si sigue mal, usa Restaurar.";
+  if (perdidas) texto += `\n${perdidas} canciones que ya no existen en Spotify se quitaron de la lista.`;
+  return { ok, texto };
+}
+
+// ---------------------------------------------------------------- interfaz
+function mostrar(id) { for (const x of ["pasoLogin", "app"]) $(x).classList.toggle("oculto", x !== id); }
+function pestana(n) {
+  for (const i of [1, 2, 3]) { $("p" + i).classList.toggle("oculto", i !== n); $("t" + i).classList.toggle("on", i === n); }
+  if (n === 2) pintarCopias();
+  if (n === 3) pintarHistorial();
+}
+async function seguro(fn, donde) {
+  try { return await fn(); }
+  catch (e) {
+    if (e instanceof SinSesion) { mostrar("pasoLogin"); if (e.message) mensaje("aviso", e.message, "err"); return; }
+    mensaje(donde, e.message || String(e), "err");
+  }
+}
+
+async function pintarListas() {
+  $("listas").textContent = "Cargando tus playlists…";
+  await seguro(async () => {
+    const lista = await cargarPlaylists();
+    if (!lista.length) { $("listas").textContent = "No encontré playlists creadas por ti."; return; }
+    $("listas").innerHTML = "";
+    for (const p of lista) {
+      const b = document.createElement("button"); b.className = "pl";
+      b.innerHTML = `<span>${esc(p.nombre)}</span><span class="sub">${esc(String(p.total))}</span>`;
+      b.onclick = () => verVista(p);
+      $("listas").appendChild(b);
+    }
+  }, "m1");
+}
+
+let vista = null;
+async function verVista(p) {
+  mensaje("m1", "Leyendo la playlist y tu historial…");
+  await seguro(async () => {
+    const [canciones, { h, nuevas, avisos }] = await Promise.all([cancionesDe(p.id), actualizarHistorial(t => mensaje("m1", t))]);
+    if (canciones.length < 2) return mensaje("m1", "La playlist tiene menos de 2 canciones; no hay nada que ordenar.", "err");
+    const fechas = canciones.map(c => ultimaVez(c, h));
+    const reordenadas = leer("reordenadas", {});
+    const primeraVez = !reordenadas[p.id];
+    const orden = calcularOrden(fechas, primeraVez);
+    vista = { playlist: p, canciones, orden };
+    $("elegir").classList.add("oculto"); $("vista").classList.remove("oculto");
+    $("vNombre").textContent = p.nombre;
+    const nunca = fechas.filter(f => !f).length;
+    const sinCambios = orden.every((v, i) => v === i);
+    let r = `${canciones.length} canciones. `;
+    if (nunca) r += `${nunca} sin reproducciones registradas van al principio, ${primeraVez ? "mezcladas al azar" : "en el orden que ya tenían"}. `;
+    if (sinCambios) r += "La playlist ya está en este orden.";
+    $("vResumen").textContent = r;
+    $("vFilas").innerHTML = orden.map((i, n) => { const c = canciones[i];
+      return `<tr><td class="n">${n + 1}</td><td>${esc(c.nombre)}<br><span class="sub">${esc(c.artistas[0] || "")}</span></td><td class="f">${esc(fechaLegible(fechas[i]))}</td></tr>`; }).join("");
+    $("bAplicar").disabled = sinCambios;
+    const extra = [h.lbUsuario ? `ListenBrainz: ${nuevas} escuchas nuevas descargadas.` : "", ...avisos].filter(Boolean).join("\n");
+    mensaje("m1", extra, avisos.length ? "err" : "");
+  }, "m1");
+}
+
+function volver() { vista = null; $("vista").classList.add("oculto"); $("elegir").classList.remove("oculto"); mensaje("m1", ""); pintarListas(); }
+
+async function aplicar() {
+  if (!vista) return;
+  $("bAplicar").disabled = true;
+  mensaje("m1", "Reordenando en Spotify…");
+  await seguro(async () => {
+    const { playlist, canciones, orden } = vista;
+    const r = await aplicarUris(playlist, canciones, orden.map(i => canciones[i].uri), t => mensaje("m1", t));
+    if (r.error) return mensaje("m1", r.error, "err");
+    const re = leer("reordenadas", {}); re[playlist.id] = Date.now(); guardar("reordenadas", re);
+    vista = null;
+    mensaje("m1", r.texto, r.ok ? "ok" : "err");
+  }, "m1");
+}
+
+function pintarCopias() {
+  const copias = leer("copias", []);
+  mensaje("m2", "");
+  if (!copias.length) { $("copias").innerHTML = '<p class="sub">Todavía no hay copias en este dispositivo.</p>'; return; }
+  $("copias").innerHTML = "";
+  for (const c of copias) {
+    const b = document.createElement("button"); b.className = "pl";
+    b.innerHTML = `<span>${esc(c.nombre)}</span><span class="sub">${esc(new Date(c.fecha).toLocaleString("es"))} · ${c.uris.length}</span>`;
+    b.onclick = () => restaurar(c);
+    $("copias").appendChild(b);
+  }
+}
+
+async function restaurar(c) {
+  if (!window.confirm(`¿Restaurar «${c.nombre}» al orden del ${new Date(c.fecha).toLocaleString("es")}?`)) return;
+  mensaje("m2", "Restaurando…");
+  await seguro(async () => {
+    const actuales = await cancionesDe(c.pid);
+    const sobra = new Map();
+    for (const x of actuales) sobra.set(x.uri, (sobra.get(x.uri) || 0) + 1);
+    for (const u of c.uris) if (sobra.get(u)) sobra.set(u, sobra.get(u) - 1);
+    const nuevas = [];
+    for (const x of actuales) if (sobra.get(x.uri)) { sobra.set(x.uri, sobra.get(x.uri) - 1); nuevas.push(x.uri); }
+    const deseadas = c.uris.concat(nuevas);
+    if (deseadas.length === actuales.length && deseadas.every((u, i) => u === actuales[i].uri)) return mensaje("m2", "La playlist ya está en el orden de esa copia.");
+    const r = await aplicarUris({ id: c.pid, nombre: c.nombre }, actuales, deseadas, t => mensaje("m2", t));
+    mensaje("m2", r.error || r.texto, r.error || !r.ok ? "err" : "ok");
+  }, "m2");
+}
+
+function pintarHistorial() {
+  const h = historial();
+  $("lbUser").value = $("lbUser").value || h.lbUsuario;
+  $("lbEstado").textContent = h.lbUsuario ? `Conectado como ${h.lbUsuario}. ${h.lbTotal} escuchas descargadas hasta ahora.` : "Sin conectar.";
+}
+
+async function guardarLb() {
+  const usuario = $("lbUser").value.trim();
+  const h = historial();
+  if (usuario.toLowerCase() !== (h.lbUsuario || "").toLowerCase()) { h.lbDesde = 0; h.lbTotal = 0; }
+  const anterior = h.lbUsuario;
+  h.lbUsuario = usuario;
+  $("bLb").disabled = true;
+  mensaje("m3", usuario ? "Conectando con ListenBrainz…" : "");
+  try {
+    if (!usuario) { guardar("historial", h); mensaje("m3", "ListenBrainz desconectado.", "ok"); return; }
+    const nuevas = await actualizarListenBrainz(h, t => mensaje("m3", t));
+    guardar("historial", h);
+    mensaje("m3", `Conectado. ${nuevas} escuchas descargadas.` + (h.lbTotal ? "" : " Si acabas de conectar Spotify en ListenBrainz, puede tardar un rato en empezar a registrar."), "ok");
+  } catch (e) {
+    h.lbUsuario = anterior;
+    mensaje("m3", e.message, "err");
+  } finally { $("bLb").disabled = false; pintarHistorial(); }
+}
+
+function salir() { localStorage.removeItem("token"); yo = null; mostrar("pasoLogin"); }
+
+async function inicio() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("code") || q.get("error")) {
+    try { await terminarLogin(q); } catch (e) { mensaje("aviso", e.message, "err"); }
+  }
+  if (!leer("token", null)) return mostrar("pasoLogin");
+  mostrar("app");
+  pintarListas();
+}
+inicio();
+</script>
+</body>
+</html>

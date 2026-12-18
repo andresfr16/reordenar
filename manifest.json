@@ -1,0 +1,10 @@
+{
+  "name": "Reordenar playlists",
+  "short_name": "Reordenar",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#121212",
+  "theme_color": "#121212",
+  "icons": [{"src": "icono.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}
