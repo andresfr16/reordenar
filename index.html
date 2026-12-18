@@ -210,6 +210,19 @@ async function instantanea(pid) {
   catch (e) { if (e instanceof SinSesion) throw e; return null; }
 }
 
+// Copia local de cada playlist con su snapshot_id: si Spotify dice que no cambió, no se vuelve a leer.
+function guardarCache(pid, snapshot, canciones) {
+  if (!snapshot) return;
+  try { guardar("cache_" + pid, { snapshot, canciones }); } catch (e) { localStorage.removeItem("cache_" + pid); }
+}
+async function cancionesConCache(pid, snapshot) {
+  const cache = leer("cache_" + pid, null);
+  if (snapshot && cache && cache.snapshot === snapshot) return cache.canciones;
+  const canciones = await cancionesDe(pid);
+  guardarCache(pid, snapshot, canciones);
+  return canciones;
+}
+
 async function cancionesDe(pid) {
   return (await paginar(`/playlists/${pid}/items?limit=50`)).map(e => {
     const o = e && (e.item || e.track);
@@ -460,6 +473,8 @@ async function aplicarUris(playlist, actuales, deseadas, avance, snapshot) {
     return { error: e.message + (reescribir ? "\nLa playlist pudo quedar incompleta. Cuando se pueda, restáurala desde la pestaña Restaurar (copia más reciente)." : "") };
   }
   const ok = true;
+  const porUri = new Map(actuales.map(c => [c.uri, c]));
+  guardarCache(playlist.id, await instantanea(playlist.id), deseadas.map(u => porUri.get(u) || { uri: u, nombre: "(no disponible)", artistas: [] }));
   const texto = "Listo. En Spotify desactiva el modo aleatorio y reproduce la lista desde la primera canción.";
   return { ok, texto };
 }
@@ -499,7 +514,7 @@ async function verVista(p) {
   mensaje("m1", "Leyendo la playlist y tu historial…");
   await seguro(async () => {
     const snapshot = await instantanea(p.id);
-    const [canciones, { h, nuevas, avisos }] = await Promise.all([cancionesDe(p.id), actualizarHistorial(t => mensaje("m1", t))]);
+    const [canciones, { h, nuevas, avisos }] = await Promise.all([cancionesConCache(p.id, snapshot), actualizarHistorial(t => mensaje("m1", t))]);
     if (canciones.length < 2) return mensaje("m1", "La playlist tiene menos de 2 canciones; no hay nada que ordenar.", "err");
     const fechas = canciones.map(c => ultimaVez(c, h));
     const reordenadas = leer("reordenadas", {});
@@ -556,7 +571,7 @@ async function restaurar(c) {
   mensaje("m2", "Restaurando…");
   await seguro(async () => {
     const snapshot = await instantanea(c.pid);
-    const actuales = await cancionesDe(c.pid);
+    const actuales = await cancionesConCache(c.pid, snapshot);
     const sobra = new Map();
     for (const x of actuales) sobra.set(x.uri, (sobra.get(x.uri) || 0) + 1);
     for (const u of c.uris) if (sobra.get(u)) sobra.set(u, sobra.get(u) - 1);
