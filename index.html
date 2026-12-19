@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 6</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 7</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -61,6 +61,9 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
     <section id="p1" class="panel">
       <div id="elegir"><h2>Elige una playlist</h2>
         <p class="sub">Toca el nombre para ver la vista previa, o marca varias para reordenarlas de una vez.</p>
+        <label class="sub" style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+          <input type="checkbox" id="conservar" style="width:20px;height:20px;accent-color:var(--acc)" onchange="guardar('conservarFechas', this.checked)">
+          Conservar la fecha en que se agregó cada canción</label>
         <div id="listas" class="lista sub">Cargando…</div>
         <div id="barraVarias" class="barra oculto"><button id="bVarias" onclick="reordenarVarias()"></button></div>
       </div>
@@ -375,6 +378,32 @@ function planDeMovimientos(orden) {
   return movs;
 }
 
+// Igual que planDeMovimientos, pero mueve juntas las canciones que ya van seguidas
+// (por ejemplo, las que escuchaste en orden desde el principio): una llamada por bloque.
+function planBloques(orden) {
+  const bloques = [];
+  for (const o of orden) { const b = bloques[bloques.length - 1]; if (b && b.inicio + b.largo === o) b.largo++; else bloques.push({ inicio: o, largo: 1 }); }
+  const actual = [...bloques].sort((a, b) => a.inicio - b.inicio);
+  actual.forEach((b, i) => { b.id = i; });
+  const ordenB = bloques.map(b => b.id), largos = actual.map(b => b.largo);
+  const rango = new Array(ordenB.length);
+  ordenB.forEach((id, r) => { rango[id] = r; });
+  const colocadas = quietas(rango), lista = actual.map(b => b.id), movs = [];
+  const posicion = k => { let s = 0; for (let i = 0; i < k; i++) s += largos[lista[i]]; return s; };
+  ordenB.forEach((id, r) => {
+    if (colocadas.has(id)) return;
+    const pos = lista.indexOf(id), desde = posicion(pos);
+    lista.splice(pos, 1);
+    let anterior = null;
+    for (let j = r - 1; j >= 0; j--) if (colocadas.has(ordenB[j])) { anterior = ordenB[j]; break; }
+    const destino = anterior === null ? 0 : lista.indexOf(anterior) + 1, hacia = posicion(destino);
+    lista.splice(destino, 0, id);
+    if (destino !== pos) movs.push([desde, hacia < desde ? hacia : hacia + largos[id], largos[id]]);
+    colocadas.add(id);
+  });
+  return movs;
+}
+
 function ordenPorUris(actuales, deseadas) {
   const libres = new Map();
   actuales.forEach((c, i) => { if (!libres.has(c.uri)) libres.set(c.uri, []); libres.get(c.uri).push(i); });
@@ -420,8 +449,8 @@ async function reescribirAlrededor(pid, actuales, deseadas, avance) {
   // 2. Ordena las fijas entre sí.
   const fijasAhora = actuales.filter(c => esFija(c.uri));
   const orden = ordenPorUris(fijasAhora, deseadas.filter(esFija));
-  for (const [ini, antes] of planDeMovimientos(orden)) {
-    await spotify("PUT", `/playlists/${pid}/items`, { range_start: ini, insert_before: antes, range_length: 1 });
+  for (const [ini, antes, largo] of planBloques(orden)) {
+    await spotify("PUT", `/playlists/${pid}/items`, { range_start: ini, insert_before: antes, range_length: largo });
   }
   // 3. Inserta las demás alrededor de las fijas, en bloques de 100.
   const total = deseadas.filter(u => !esFija(u)).length;
@@ -450,14 +479,18 @@ function costoReescribir(actuales, deseadas) {
   return Math.ceil(new Set(normales).size / 100) + fijas + Math.ceil(normales.length / 100) + tramos;
 }
 
-async function aplicarUris(playlist, actuales, deseadas, avance, snapshot) {
+const MAX_MOVIMIENTOS_SIN_PREGUNTAR = 150;
+
+async function aplicarUris(playlist, actuales, deseadas, avance, snapshot, opciones = {}) {
   const ahora = snapshot ? await instantanea(playlist.id) : null;
   const cambio = ahora && snapshot ? ahora !== snapshot : !mismaLista(actuales, await cancionesDe(playlist.id));
   if (cambio) return { error: "La playlist cambió mientras tanto (se añadieron, quitaron o movieron canciones). Vuelve a cargarla." };
   const orden = ordenPorUris(actuales, deseadas);
-  const movs = orden ? planDeMovimientos(orden) : null;
-  // Elige lo que necesite menos llamadas: mover una por una o reescribir en bloques de 100.
-  const reescribir = !movs || movs.length > costoReescribir(actuales, deseadas);
+  const movs = orden ? planBloques(orden) : null;
+  // Mover conserva la fecha en que se agregó cada canción; reescribir la cambia, pero puede necesitar menos llamadas.
+  const conservar = opciones.conservar && movs;
+  if (conservar && movs.length > MAX_MOVIMIENTOS_SIN_PREGUNTAR && !opciones.permitirMuchas) return { necesita: movs.length };
+  const reescribir = !movs || (!conservar && movs.length > costoReescribir(actuales, deseadas));
   const hayFijas = actuales.some(c => esFija(c.uri));
   if (reescribir && hayFijas) deseadas = ajustarFijas(actuales, deseadas);
   guardarCopia(playlist, actuales);
@@ -472,8 +505,8 @@ async function aplicarUris(playlist, actuales, deseadas, avance, snapshot) {
       }
     } else {
       for (let n = 0; n < movs.length; n++) {
-        await spotify("PUT", `/playlists/${playlist.id}/items`, { range_start: movs[n][0], insert_before: movs[n][1], range_length: 1 });
-        avance(`Moviendo… ${n + 1} de ${movs.length} canciones`);
+        await spotify("PUT", `/playlists/${playlist.id}/items`, { range_start: movs[n][0], insert_before: movs[n][1], range_length: movs[n][2] });
+        avance(`Moviendo… ${n + 1} de ${movs.length}`);
       }
     }
   } catch (e) {
@@ -540,8 +573,12 @@ async function preparar(p, h) {
   return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, sinCambios: orden.every((v, i) => v === i) };
 }
 
-async function aplicarPreparada(v, avance) {
-  const r = await aplicarUris(v.playlist, v.canciones, v.orden.map(i => v.canciones[i].uri), avance, v.snapshot);
+const conservarFechas = () => leer("conservarFechas", true);
+const textoMuchas = n => `Para conservar las fechas en que se agregaron las canciones hacen falta ${n} llamadas a Spotify (una por cada grupo de canciones que cambia de lugar). Tantas llamadas seguidas pueden hacer que Spotify bloquee la app hasta un día.`;
+
+async function aplicarPreparada(v, avance, permitirMuchas) {
+  const r = await aplicarUris(v.playlist, v.canciones, v.orden.map(i => v.canciones[i].uri), avance, v.snapshot,
+                              { conservar: conservarFechas(), permitirMuchas });
   if (!r.error) { const re = leer("reordenadas", {}); re[v.playlist.id] = Date.now(); guardar("reordenadas", re); }
   return r;
 }
@@ -567,6 +604,7 @@ async function reordenarVarias(automatico) {
         const v = await preparar(p, h);
         if (v.canciones.length < 2 || v.sinCambios) { lineas.push(`✓ «${p.nombre}»: ya estaba en orden.`); continue; }
         const r = await aplicarPreparada(v, t => mostrarAvance(`«${p.nombre}»: ${t}`));
+        if (r.necesita) { lineas.push(`✗ «${p.nombre}»: no se tocó. Necesita ${r.necesita} llamadas para conservar las fechas; reordénala sola (tocando su nombre) o desmarca "Conservar la fecha".`); continue; }
         lineas.push(r.error ? `✗ «${p.nombre}»: ${r.error}` : `✓ «${p.nombre}»: reordenada (${v.canciones.length} canciones).`);
         if (r.error && /bloqueó/.test(r.error)) { lineas.push("Se detuvo el proceso; las demás quedan sin cambios."); break; }
       } catch (e) {
@@ -612,7 +650,13 @@ async function aplicar() {
   $("bAplicar").disabled = true;
   mensaje("m1", "Reordenando en Spotify…");
   await seguro(async () => {
-    const r = await aplicarPreparada(vista, t => mensaje("m1", t));
+    let r = await aplicarPreparada(vista, t => mensaje("m1", t));
+    if (r.necesita) {
+      if (!window.confirm(textoMuchas(r.necesita) + "\n\n¿Continuar de todos modos? Si cancelas, puedes desmarcar \"Conservar la fecha\" para hacerlo con pocas llamadas.")) {
+        $("bAplicar").disabled = false; return mensaje("m1", "No se cambió nada.");
+      }
+      r = await aplicarPreparada(vista, t => mensaje("m1", t), true);
+    }
     if (r.error) return mensaje("m1", r.error, "err");
     vista = null;
     mensaje("m1", r.texto, r.ok ? "ok" : "err");
@@ -645,7 +689,11 @@ async function restaurar(c) {
     for (const x of actuales) if (sobra.get(x.uri)) { sobra.set(x.uri, sobra.get(x.uri) - 1); nuevas.push(x.uri); }
     const deseadas = c.uris.concat(nuevas);
     if (deseadas.length === actuales.length && deseadas.every((u, i) => u === actuales[i].uri)) return mensaje("m2", "La playlist ya está en el orden de esa copia.");
-    const r = await aplicarUris({ id: c.pid, nombre: c.nombre }, actuales, deseadas, t => mensaje("m2", t), snapshot);
+    let r = await aplicarUris({ id: c.pid, nombre: c.nombre }, actuales, deseadas, t => mensaje("m2", t), snapshot, { conservar: conservarFechas() });
+    if (r.necesita) {
+      if (!window.confirm(textoMuchas(r.necesita) + "\n\n¿Continuar de todos modos?")) return mensaje("m2", "No se cambió nada.");
+      r = await aplicarUris({ id: c.pid, nombre: c.nombre }, actuales, deseadas, t => mensaje("m2", t), snapshot, { conservar: true, permitirMuchas: true });
+    }
     mensaje("m2", r.error || r.texto, r.error || !r.ok ? "err" : "ok");
   }, "m2");
 }
@@ -684,6 +732,7 @@ async function inicio() {
   }
   if (!leer("token", null)) return mostrar("pasoLogin");
   mostrar("app");
+  $("conservar").checked = conservarFechas();
   const automatico = q.get("accion") === "reordenar";
   if (automatico) history.replaceState(null, "", REDIRECT);
   await pintarListas();
