@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 7</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 8</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -89,7 +89,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
       <p class="sub">ListenBrainz guarda lo que escuchas en Spotify desde cualquier dispositivo. Cada vez que cargas una
       playlist, esta página descarga lo nuevo. Además usa tus últimas 50 reproducciones de Spotify.</p>
       <div class="fila"><input id="lbUser" placeholder="Tu usuario de ListenBrainz" style="flex:1" autocapitalize="off" autocorrect="off">
-        <button id="bLb" onclick="guardarLb()">Guardar y probar</button></div>
+        <button id="bLb" onclick="guardarLb()">Guardar y actualizar</button></div>
       <p id="lbEstado" class="sub"></p><div id="m3"></div>
       <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
       <button class="sec" onclick="salir()">Cerrar sesión de Spotify en este dispositivo</button>
@@ -701,7 +701,9 @@ async function restaurar(c) {
 function pintarHistorial() {
   const h = historial();
   $("lbUser").value = $("lbUser").value || h.lbUsuario;
-  $("lbEstado").textContent = h.lbUsuario ? `Conectado como ${h.lbUsuario}. ${h.lbTotal} escuchas descargadas hasta ahora.` : "Sin conectar.";
+  $("lbEstado").textContent = h.lbUsuario
+    ? `Conectado como ${h.lbUsuario}. ${h.lbTotal} escuchas descargadas hasta ahora. Última escucha registrada: ${h.lbDesde ? new Date(h.lbDesde * 1000).toLocaleString("es", { dateStyle: "medium", timeStyle: "short" }) : "ninguna todavía"}.`
+    : "Sin conectar.";
 }
 
 async function guardarLb() {
