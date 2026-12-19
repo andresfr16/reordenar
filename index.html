@@ -28,6 +28,10 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 .tabla{max-height:55vh;overflow:auto;margin:12px 0}
 .msg{white-space:pre-wrap;background:#262626;border-radius:8px;padding:12px;margin-top:12px;font-size:14px}
 .err{color:var(--err)}.ok{color:var(--acc)}.oculto{display:none!important}
+.pl-fila{display:flex;align-items:center;gap:4px}
+.pl-fila input{width:22px;height:22px;flex:none;accent-color:var(--acc);margin:0 6px}
+.pl-fila button.pl{flex:1}
+.barra{position:sticky;bottom:0;background:var(--panel);padding:12px 0 4px;margin-top:8px;border-top:1px solid var(--line)}
 .tabs{display:flex;gap:8px;margin-top:16px;overflow-x:auto}
 .tabs button{background:transparent;color:var(--sub);border:1px solid #444;white-space:nowrap}
 .tabs button.on{background:var(--txt);color:#000;border-color:var(--txt)}
@@ -37,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 4</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 5</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -55,7 +59,11 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
     </div>
 
     <section id="p1" class="panel">
-      <div id="elegir"><h2>Elige una playlist</h2><div id="listas" class="lista sub">Cargando…</div></div>
+      <div id="elegir"><h2>Elige una playlist</h2>
+        <p class="sub">Toca el nombre para ver la vista previa, o marca varias para reordenarlas de una vez.</p>
+        <div id="listas" class="lista sub">Cargando…</div>
+        <div id="barraVarias" class="barra oculto"><button id="bVarias" onclick="reordenarVarias()"></button></div>
+      </div>
       <div id="vista" class="oculto">
         <div class="fila" style="justify-content:space-between"><h2 id="vNombre" style="margin:0"></h2>
           <button class="sec" onclick="volver()">← Otra</button></div>
@@ -499,32 +507,89 @@ async function pintarListas() {
   await seguro(async () => {
     const lista = await cargarPlaylists();
     if (!lista.length) { $("listas").textContent = "No encontré playlists creadas por ti."; return; }
+    const marcadas = new Set(leer("marcadas", []));
     $("listas").innerHTML = "";
     for (const p of lista) {
+      const fila = document.createElement("div"); fila.className = "pl-fila";
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.value = p.id; cb.checked = marcadas.has(p.id);
+      cb.setAttribute("aria-label", "Marcar " + p.nombre); cb.onchange = contarMarcadas;
       const b = document.createElement("button"); b.className = "pl";
       b.innerHTML = `<span>${esc(p.nombre)}</span><span class="sub">${esc(String(p.total))}</span>`;
       b.onclick = () => verVista(p);
-      $("listas").appendChild(b);
+      fila.append(cb, b); $("listas").appendChild(fila);
     }
+    contarMarcadas();
   }, "m1");
+}
+
+function marcadas() { return [...document.querySelectorAll("#listas input:checked")].map(x => x.value); }
+function contarMarcadas() {
+  const ids = marcadas();
+  guardar("marcadas", ids);
+  $("barraVarias").classList.toggle("oculto", !ids.length);
+  $("bVarias").textContent = ids.length === 1 ? "Reordenar 1 playlist" : `Reordenar ${ids.length} playlists`;
+}
+
+// Lee una playlist y calcula su nuevo orden con el historial ya actualizado.
+async function preparar(p, h) {
+  const snapshot = await instantanea(p.id);
+  const canciones = await cancionesConCache(p.id, snapshot);
+  const fechas = canciones.map(c => ultimaVez(c, h));
+  const primeraVez = !leer("reordenadas", {})[p.id];
+  const orden = calcularOrden(fechas, primeraVez);
+  return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, sinCambios: orden.every((v, i) => v === i) };
+}
+
+async function aplicarPreparada(v, avance) {
+  const r = await aplicarUris(v.playlist, v.canciones, v.orden.map(i => v.canciones[i].uri), avance, v.snapshot);
+  if (!r.error) { const re = leer("reordenadas", {}); re[v.playlist.id] = Date.now(); guardar("reordenadas", re); }
+  return r;
+}
+
+async function reordenarVarias() {
+  const ids = marcadas(), elegidas = playlists.filter(p => ids.includes(p.id));
+  if (!elegidas.length) return;
+  if (!window.confirm(`¿Reordenar ${elegidas.map(p => "«" + p.nombre + "»").join(", ")}? Antes se guarda una copia de cada una.`)) return;
+  $("bVarias").disabled = true;
+  const lineas = [];
+  const mostrarAvance = t => mensaje("m1", [...lineas, t].join("\n"));
+  await seguro(async () => {
+    mostrarAvance("Leyendo tu historial…");
+    const { h, nuevas, avisos } = await actualizarHistorial(mostrarAvance);
+    if (h.lbUsuario) lineas.push(`ListenBrainz: ${nuevas} escuchas nuevas descargadas.`);
+    lineas.push(...avisos);
+    for (const p of elegidas) {
+      mostrarAvance(`«${p.nombre}»: leyendo…`);
+      try {
+        const v = await preparar(p, h);
+        if (v.canciones.length < 2 || v.sinCambios) { lineas.push(`✓ «${p.nombre}»: ya estaba en orden.`); continue; }
+        const r = await aplicarPreparada(v, t => mostrarAvance(`«${p.nombre}»: ${t}`));
+        lineas.push(r.error ? `✗ «${p.nombre}»: ${r.error}` : `✓ «${p.nombre}»: reordenada (${v.canciones.length} canciones).`);
+        if (r.error && /bloqueó/.test(r.error)) { lineas.push("Se detuvo el proceso; las demás quedan sin cambios."); break; }
+      } catch (e) {
+        if (e instanceof SinSesion) throw e;
+        lineas.push(`✗ «${p.nombre}»: ${e.message}`);
+        if (/bloqueó/.test(e.message)) { lineas.push("Se detuvo el proceso; las demás quedan sin cambios."); break; }
+      }
+    }
+    lineas.push("En Spotify desactiva el modo aleatorio y reproduce cada lista desde la primera canción.");
+    mensaje("m1", lineas.join("\n"), lineas.some(l => l.startsWith("✗")) ? "err" : "ok");
+  }, "m1");
+  $("bVarias").disabled = false;
 }
 
 let vista = null;
 async function verVista(p) {
   mensaje("m1", "Leyendo la playlist y tu historial…");
   await seguro(async () => {
-    const snapshot = await instantanea(p.id);
-    const [canciones, { h, nuevas, avisos }] = await Promise.all([cancionesConCache(p.id, snapshot), actualizarHistorial(t => mensaje("m1", t))]);
+    const { h, nuevas, avisos } = await actualizarHistorial(t => mensaje("m1", t));
+    const v = await preparar(p, h);
+    const { canciones, fechas, orden, primeraVez, sinCambios } = v;
     if (canciones.length < 2) return mensaje("m1", "La playlist tiene menos de 2 canciones; no hay nada que ordenar.", "err");
-    const fechas = canciones.map(c => ultimaVez(c, h));
-    const reordenadas = leer("reordenadas", {});
-    const primeraVez = !reordenadas[p.id];
-    const orden = calcularOrden(fechas, primeraVez);
-    vista = { playlist: p, canciones, orden, snapshot };
+    vista = v;
     $("elegir").classList.add("oculto"); $("vista").classList.remove("oculto");
     $("vNombre").textContent = p.nombre;
     const nunca = fechas.filter(f => !f).length;
-    const sinCambios = orden.every((v, i) => v === i);
     let r = `${canciones.length} canciones. `;
     if (nunca) r += `${nunca} sin reproducciones registradas van al principio, ${primeraVez ? "mezcladas al azar" : "en el orden que ya tenían"}. `;
     if (sinCambios) r += "La playlist ya está en este orden.";
@@ -544,10 +609,8 @@ async function aplicar() {
   $("bAplicar").disabled = true;
   mensaje("m1", "Reordenando en Spotify…");
   await seguro(async () => {
-    const { playlist, canciones, orden, snapshot } = vista;
-    const r = await aplicarUris(playlist, canciones, orden.map(i => canciones[i].uri), t => mensaje("m1", t), snapshot);
+    const r = await aplicarPreparada(vista, t => mensaje("m1", t));
     if (r.error) return mensaje("m1", r.error, "err");
-    const re = leer("reordenadas", {}); re[playlist.id] = Date.now(); guardar("reordenadas", re);
     vista = null;
     mensaje("m1", r.texto, r.ok ? "ok" : "err");
   }, "m1");
