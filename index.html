@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 5</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 6</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -546,10 +546,13 @@ async function aplicarPreparada(v, avance) {
   return r;
 }
 
-async function reordenarVarias() {
+async function reordenarVarias(automatico) {
   const ids = marcadas(), elegidas = playlists.filter(p => ids.includes(p.id));
-  if (!elegidas.length) return;
-  if (!window.confirm(`¿Reordenar ${elegidas.map(p => "«" + p.nombre + "»").join(", ")}? Antes se guarda una copia de cada una.`)) return;
+  if (!elegidas.length) {
+    if (automatico) mensaje("m1", "No tienes playlists marcadas. Marca las que quieras reordenar y vuelve a usar el acceso directo.", "err");
+    return;
+  }
+  if (!automatico && !window.confirm(`¿Reordenar ${elegidas.map(p => "«" + p.nombre + "»").join(", ")}? Antes se guarda una copia de cada una.`)) return;
   $("bVarias").disabled = true;
   const lineas = [];
   const mostrarAvance = t => mensaje("m1", [...lineas, t].join("\n"));
@@ -681,7 +684,10 @@ async function inicio() {
   }
   if (!leer("token", null)) return mostrar("pasoLogin");
   mostrar("app");
-  pintarListas();
+  const automatico = q.get("accion") === "reordenar";
+  if (automatico) history.replaceState(null, "", REDIRECT);
+  await pintarListas();
+  if (automatico) reordenarVarias(true);
 }
 inicio();
 </script>

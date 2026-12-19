@@ -6,5 +6,27 @@
   "display": "standalone",
   "background_color": "#121212",
   "theme_color": "#121212",
-  "icons": [{"src": "icono.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+  "icons": [
+    {
+      "src": "icono.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Reordenar marcadas",
+      "short_name": "Reordenar",
+      "description": "Reordena las playlists que tienes marcadas",
+      "url": "./?accion=reordenar",
+      "icons": [
+        {
+          "src": "icono.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    }
+  ]
 }
