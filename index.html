@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 8</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 9</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -55,6 +55,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
     <div class="tabs">
       <button id="t1" class="on" onclick="pestana(1)">Reordenar</button>
       <button id="t2" onclick="pestana(2)">Restaurar</button>
+      <button id="t4" onclick="pestana(4)">Repetidas</button>
       <button id="t3" onclick="pestana(3)">Historial</button>
     </div>
 
@@ -82,6 +83,14 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
       <h2>Restaurar desde una copia</h2>
       <p class="sub">Copias guardadas en este dispositivo cada vez que reordenaste una playlist.</p>
       <div id="copias" class="lista"></div><div id="m2"></div>
+    </section>
+
+    <section id="p4" class="panel oculto">
+      <h2>Canciones repetidas</h2>
+      <p class="sub">Busca en las playlists que tienes marcadas en la pestaña Reordenar (o en todas, si no hay ninguna marcada).
+      Solo lee las listas; no cambia nada.</p>
+      <button id="bRep" onclick="buscarRepetidas()">Buscar repetidas</button>
+      <div id="m4b"></div><div id="repetidas"></div>
     </section>
 
     <section id="p3" class="panel oculto">
@@ -523,7 +532,7 @@ async function aplicarUris(playlist, actuales, deseadas, avance, snapshot, opcio
 // ---------------------------------------------------------------- interfaz
 function mostrar(id) { for (const x of ["pasoLogin", "app"]) $(x).classList.toggle("oculto", x !== id); }
 function pestana(n) {
-  for (const i of [1, 2, 3]) { $("p" + i).classList.toggle("oculto", i !== n); $("t" + i).classList.toggle("on", i === n); }
+  for (const i of [1, 2, 3, 4]) { $("p" + i).classList.toggle("oculto", i !== n); $("t" + i).classList.toggle("on", i === n); }
   if (n === 2) pintarCopias();
   if (n === 3) pintarHistorial();
 }
@@ -723,6 +732,61 @@ async function guardarLb() {
     h.lbUsuario = anterior;
     mensaje("m3", e.message, "err");
   } finally { $("bLb").disabled = false; pintarHistorial(); }
+}
+
+// Nombre "base" para detectar otra versión de la misma canción: sin "- Remastered", "(feat. …)", etc.
+function nombreBase(n) {
+  return (n || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+-\s+.*$/, "").replace(/\s*[\(\[][^\)\]]*[\)\]]/g, "").replace(/[^a-z0-9ñ ]/g, "").replace(/\s+/g, " ").trim();
+}
+
+async function buscarRepetidas() {
+  $("bRep").disabled = true; $("repetidas").innerHTML = "";
+  await seguro(async () => {
+    if (!playlists.length) await cargarPlaylists();
+    const ids = leer("marcadas", []);
+    const elegidas = ids.length ? playlists.filter(p => ids.includes(p.id)) : playlists;
+    const porLista = [], dondeEsta = new Map();
+    for (const p of elegidas) {
+      mensaje("m4b", `Leyendo «${p.nombre}»…`);
+      const canciones = await cancionesConCache(p.id, await instantanea(p.id));
+      const grupos = new Map();
+      canciones.forEach((c, i) => {
+        if (!c.uri) return;
+        const k = (c.artistas[0] || "").toLowerCase() + "\u0001" + nombreBase(c.nombre);
+        if (!grupos.has(k)) grupos.set(k, []);
+        grupos.get(k).push({ ...c, pos: i + 1 });
+        if (!dondeEsta.has(k)) dondeEsta.set(k, { c, listas: new Set() });
+        dondeEsta.get(k).listas.add(p.nombre);
+      });
+      const rep = [...grupos.values()].filter(g => g.length > 1);
+      porLista.push({ p, rep });
+    }
+    let html = "", total = 0;
+    for (const { p, rep } of porLista) {
+      if (!rep.length) continue;
+      total += rep.length;
+      html += `<h3 style="margin:18px 0 6px">${esc(p.nombre)} <span class="sub">· ${rep.length}</span></h3><table><tbody>`;
+      for (const g of rep) {
+        const iguales = g.every(x => x.uri === g[0].uri);
+        html += `<tr><td>${esc(g[0].nombre)}<br><span class="sub">${esc(g[0].artistas[0] || "")} · ${iguales ? "la misma canción" : "versiones distintas"}</span></td>
+                 <td class="f">posiciones ${g.map(x => x.pos).join(", ")}</td></tr>`;
+      }
+      html += "</tbody></table>";
+    }
+    if (elegidas.length > 1) {
+      const varias = [...dondeEsta.values()].filter(x => x.listas.size > 1);
+      if (varias.length) {
+        html += `<h3 style="margin:18px 0 6px">En más de una playlist <span class="sub">· ${varias.length}</span></h3><table><tbody>`;
+        for (const x of varias) html += `<tr><td>${esc(x.c.nombre)}<br><span class="sub">${esc(x.c.artistas[0] || "")}</span></td><td class="f">${esc([...x.listas].join(", "))}</td></tr>`;
+        html += "</tbody></table>";
+      }
+    }
+    $("repetidas").innerHTML = html;
+    mensaje("m4b", total ? `Encontré ${total} canciones repetidas dentro de ${porLista.filter(x => x.rep.length).length} playlist(s).`
+                         : `No hay canciones repetidas dentro de ${elegidas.length === 1 ? "esa playlist" : "esas " + elegidas.length + " playlists"}.`, "ok");
+  }, "m4b");
+  $("bRep").disabled = false;
 }
 
 function salir() { localStorage.removeItem("token"); yo = null; mostrar("pasoLogin"); }
