@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 11</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 12</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -100,6 +100,13 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
       <div class="fila"><input id="lbUser" placeholder="Tu usuario de ListenBrainz" style="flex:1" autocapitalize="off" autocorrect="off">
         <button id="bLb" onclick="guardarLb()">Guardar y actualizar</button></div>
       <p id="lbEstado" class="sub"></p><div id="m3"></div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
+      <h2>Historial descargado de Spotify</h2>
+      <p class="sub">Si pediste tus datos a Spotify (Cuenta → Privacidad), elige aquí los archivos .json de tu historial
+      ("Streaming_History_Audio_…" o "StreamingHistory_music_…"). Se leen en este teléfono; no se envían a ningún lado.</p>
+      <label class="btn" style="cursor:pointer">Elegir archivos .json
+        <input type="file" id="archivosHist" accept=".json,application/json" multiple style="display:none" onchange="importarArchivos(this.files)"></label>
+      <div id="m5"></div>
       <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
       <button class="sec" onclick="salir()">Cerrar sesión de Spotify en este dispositivo</button>
     </section>
@@ -816,6 +823,38 @@ async function buscarRepetidas() {
                          : `No hay canciones repetidas dentro de ${elegidas.length === 1 ? "esa playlist" : "esas " + elegidas.length + " playlists"}.`, "ok");
   }, "m4b");
   $("bRep").disabled = false;
+}
+
+// Cuenta una reproducción si sonó al menos 30 segundos, como Spotify.
+async function importarArchivos(archivos) {
+  const h = historial();
+  let leidas = 0, usadas = 0, malos = [];
+  for (const f of archivos) {
+    let datos;
+    try { datos = JSON.parse(await f.text()); } catch { malos.push(f.name); continue; }
+    if (!Array.isArray(datos)) { malos.push(f.name); continue; }
+    for (const r of datos) {
+      if (!r || typeof r !== "object") continue;
+      if ("ts" in r && ("spotify_track_uri" in r || "master_metadata_track_name" in r)) {        // historial ampliado
+        leidas++;
+        if ((r.ms_played || 0) < 30000 || !r.master_metadata_track_name) continue;
+        anotar(h, r.spotify_track_uri, r.master_metadata_album_artist_name, r.master_metadata_track_name, Math.floor(Date.parse(r.ts) / 1000));
+        usadas++;
+      } else if ("endTime" in r && "trackName" in r) {                                            // historial básico
+        leidas++;
+        if ((r.msPlayed || 0) < 30000) continue;
+        anotar(h, "", r.artistName, r.trackName, Math.floor(Date.parse(r.endTime.replace(" ", "T") + "Z") / 1000));
+        usadas++;
+      }
+    }
+  }
+  try { guardar("historial", h); }
+  catch (e) { $("archivosHist").value = ""; return mensaje("m5", "El historial es demasiado grande para guardarlo en este navegador. Prueba con menos archivos (por ejemplo, solo los más recientes).", "err"); }
+  $("archivosHist").value = "";
+  let t = usadas ? `Listo: ${usadas} reproducciones importadas (de ${leidas} registros; las de menos de 30 segundos no cuentan). Ya se tienen en cuenta al reordenar.`
+                 : "No encontré reproducciones en esos archivos. Elige los que se llaman Streaming_History_Audio_… o StreamingHistory_music_….";
+  if (malos.length) t += `\nNo pude leer: ${malos.join(", ")}.`;
+  mensaje("m5", t, usadas ? "ok" : "err");
 }
 
 function salir() { localStorage.removeItem("token"); yo = null; mostrar("pasoLogin"); }
