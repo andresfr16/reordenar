@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 10</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 11</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -233,12 +233,29 @@ async function instantanea(pid) {
 // Copia local de cada playlist con su snapshot_id: si Spotify dice que no cambió, no se vuelve a leer.
 function guardarCache(pid, snapshot, canciones) {
   if (!snapshot) return;
-  try { guardar("cache2_" + pid, { snapshot, canciones }); } catch (e) { localStorage.removeItem("cache2_" + pid); }
+  try { guardar("cache2_" + pid, { snapshot, canciones, leida: Date.now() }); } catch (e) { localStorage.removeItem("cache2_" + pid); }
 }
 async function cancionesConCache(pid, snapshot) {
   const cache = leer("cache2_" + pid, null);
-  const anotarNoDisp = lista => { for (const c of lista) if (c.uri && c.disponible === false) noDisponibles.add(c.uri); return lista; };
-  if (snapshot && cache && cache.snapshot === snapshot) return anotarNoDisp(cache.canciones);
+  const anotarNoDisp = lista => {
+    for (const c of lista) if (c.uri) { if (c.disponible === false) noDisponibles.add(c.uri); else noDisponibles.delete(c.uri); }
+    return lista;
+  };
+  // La disponibilidad cambia sin que cambie la playlist: la copia local vale como máximo un día.
+  const vigente = cache && snapshot && cache.snapshot === snapshot && Date.now() - (cache.leida || 0) < 24 * 3600 * 1000;
+  if (vigente) {
+    // Revisa una por una las que no estaban disponibles, por si volvieron (pocas llamadas).
+    const revisar = cache.canciones.filter(c => c.uri && c.uri.startsWith("spotify:track:") && c.disponible === false).slice(0, 20);
+    let cambio = false;
+    for (const c of revisar) {
+      try {
+        const t = await spotify("GET", `/tracks/${c.uri.split(":")[2]}?market=from_token`);
+        if (t.is_playable !== false) { c.disponible = true; noDisponibles.delete(c.uri); cambio = true; }
+      } catch (e) { if (e instanceof SinSesion) throw e; }
+    }
+    if (cambio) guardar("cache2_" + pid, cache);
+    return anotarNoDisp(cache.canciones);
+  }
   const canciones = anotarNoDisp(await cancionesDe(pid));
   guardarCache(pid, snapshot, canciones);
   return canciones;
