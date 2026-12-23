@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 9</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 10</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -233,25 +233,30 @@ async function instantanea(pid) {
 // Copia local de cada playlist con su snapshot_id: si Spotify dice que no cambió, no se vuelve a leer.
 function guardarCache(pid, snapshot, canciones) {
   if (!snapshot) return;
-  try { guardar("cache_" + pid, { snapshot, canciones }); } catch (e) { localStorage.removeItem("cache_" + pid); }
+  try { guardar("cache2_" + pid, { snapshot, canciones }); } catch (e) { localStorage.removeItem("cache2_" + pid); }
 }
 async function cancionesConCache(pid, snapshot) {
-  const cache = leer("cache_" + pid, null);
-  if (snapshot && cache && cache.snapshot === snapshot) return cache.canciones;
-  const canciones = await cancionesDe(pid);
+  const cache = leer("cache2_" + pid, null);
+  const anotarNoDisp = lista => { for (const c of lista) if (c.uri && c.disponible === false) noDisponibles.add(c.uri); return lista; };
+  if (snapshot && cache && cache.snapshot === snapshot) return anotarNoDisp(cache.canciones);
+  const canciones = anotarNoDisp(await cancionesDe(pid));
   guardarCache(pid, snapshot, canciones);
   return canciones;
 }
 
 async function cancionesDe(pid) {
-  return (await paginar(`/playlists/${pid}/items?limit=50`)).map(e => {
+  // market=from_token hace que Spotify diga si cada canción se puede reproducir en tu país (is_playable).
+  return (await paginar(`/playlists/${pid}/items?limit=50&market=from_token`)).map(e => {
     const o = e && (e.item || e.track);
     if (o && o.uri) {
       let artistas = (o.artists || []).map(a => a.name || "");
       if (!artistas.length && o.show) artistas = [o.show.name || ""];
-      return { uri: o.uri, nombre: o.name || "", artistas };
+      const local = !!(o.is_local || e.is_local || o.uri.startsWith("spotify:local:"));
+      // Si Spotify sustituyó la canción por otra versión, la playlist sigue guardando la original.
+      const uri = (o.linked_from && o.linked_from.uri) || o.uri;
+      return { uri, nombre: o.name || "", artistas, disponible: local || o.is_playable !== false };
     }
-    return { uri: null, nombre: "(no disponible)", artistas: [] };
+    return { uri: null, nombre: "(no disponible)", artistas: [], disponible: false };
   });
 }
 
@@ -349,11 +354,14 @@ function fechaLegible(ts) {
 // ---------------------------------------------------------------- orden
 function mezclar(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 
-function calcularOrden(fechas, primeraVez) {
-  const nunca = fechas.map((f, i) => f ? -1 : i).filter(i => i >= 0);
+function calcularOrden(fechas, primeraVez, disponibles) {
+  // Las que ya no están disponibles en Spotify van al final, en el orden que ya tenían.
+  const ok = i => !disponibles || disponibles[i] !== false;
+  const nunca = fechas.map((f, i) => !f && ok(i) ? i : -1).filter(i => i >= 0);
   if (primeraVez) mezclar(nunca);
-  const escuchadas = fechas.map((f, i) => f ? i : -1).filter(i => i >= 0).sort((a, b) => fechas[a] - fechas[b] || a - b);
-  return nunca.concat(escuchadas);
+  const escuchadas = fechas.map((f, i) => f && ok(i) ? i : -1).filter(i => i >= 0).sort((a, b) => fechas[a] - fechas[b] || a - b);
+  const noDisponibles = fechas.map((_, i) => ok(i) ? -1 : i).filter(i => i >= 0);
+  return nunca.concat(escuchadas, noDisponibles);
 }
 
 function quietas(rango) {   // subsecuencia creciente más larga: canciones que no hace falta mover
@@ -433,7 +441,9 @@ function guardarCopia(playlist, canciones) {
 }
 
 // Archivos locales y canciones que ya no existen: Spotify no deja volver a añadirlos, así que nunca se quitan.
-const esFija = u => !u || u.startsWith("spotify:local:");
+// También las que Spotify marca como no disponibles: volver a añadirlas podría fallar, así que solo se mueven.
+const noDisponibles = new Set();
+const esFija = u => !u || u.startsWith("spotify:local:") || noDisponibles.has(u);
 
 function ajustarFijas(actuales, deseadas) {
   // Las fijas de la lista deseada deben ser exactamente las que hay ahora (pasa al restaurar copias viejas).
@@ -524,7 +534,7 @@ async function aplicarUris(playlist, actuales, deseadas, avance, snapshot, opcio
   }
   const ok = true;
   const porUri = new Map(actuales.map(c => [c.uri, c]));
-  guardarCache(playlist.id, await instantanea(playlist.id), deseadas.map(u => porUri.get(u) || { uri: u, nombre: "(no disponible)", artistas: [] }));
+  guardarCache(playlist.id, await instantanea(playlist.id), deseadas.map(u => porUri.get(u) || { uri: u, nombre: "(no disponible)", artistas: [], disponible: false }));
   const texto = "Listo. En Spotify desactiva el modo aleatorio y reproduce la lista desde la primera canción.";
   return { ok, texto };
 }
@@ -578,7 +588,7 @@ async function preparar(p, h) {
   const canciones = await cancionesConCache(p.id, snapshot);
   const fechas = canciones.map(c => ultimaVez(c, h));
   const primeraVez = !leer("reordenadas", {})[p.id];
-  const orden = calcularOrden(fechas, primeraVez);
+  const orden = calcularOrden(fechas, primeraVez, canciones.map(c => c.disponible));
   return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, sinCambios: orden.every((v, i) => v === i) };
 }
 
@@ -639,13 +649,15 @@ async function verVista(p) {
     vista = v;
     $("elegir").classList.add("oculto"); $("vista").classList.remove("oculto");
     $("vNombre").textContent = p.nombre;
-    const nunca = fechas.filter(f => !f).length;
+    const noDisp = canciones.filter(c => c.disponible === false).length;
+    const nunca = fechas.filter((f, i) => !f && canciones[i].disponible !== false).length;
     let r = `${canciones.length} canciones. `;
     if (nunca) r += `${nunca} sin reproducciones registradas van al principio, ${primeraVez ? "mezcladas al azar" : "en el orden que ya tenían"}. `;
+    if (noDisp) r += `${noDisp} ya no ${noDisp === 1 ? "está disponible" : "están disponibles"} en Spotify y ${noDisp === 1 ? "va" : "van"} al final. `;
     if (sinCambios) r += "La playlist ya está en este orden.";
     $("vResumen").textContent = r;
     $("vFilas").innerHTML = orden.map((i, n) => { const c = canciones[i];
-      return `<tr><td class="n">${n + 1}</td><td>${esc(c.nombre)}<br><span class="sub">${esc(c.artistas[0] || "")}</span></td><td class="f">${esc(fechaLegible(fechas[i]))}</td></tr>`; }).join("");
+      return `<tr><td class="n">${n + 1}</td><td>${esc(c.nombre)}<br><span class="sub">${esc(c.artistas[0] || "")}</span></td><td class="f">${c.disponible === false ? '<span class="err">no disponible</span>' : esc(fechaLegible(fechas[i]))}</td></tr>`; }).join("");
     $("bAplicar").disabled = sinCambios;
     const extra = [h.lbUsuario ? `ListenBrainz: ${nuevas} escuchas nuevas descargadas.` : "", ...avisos].filter(Boolean).join("\n");
     mensaje("m1", extra, avisos.length ? "err" : "");
