@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 12</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 13</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -100,6 +100,15 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
       <div class="fila"><input id="lbUser" placeholder="Tu usuario de ListenBrainz" style="flex:1" autocapitalize="off" autocorrect="off">
         <button id="bLb" onclick="guardarLb()">Guardar y actualizar</button></div>
       <p id="lbEstado" class="sub"></p><div id="m3"></div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
+      <h2>Tus 50 más escuchadas</h2>
+      <p class="sub">Una playlist privada en tu Spotify con las 50 canciones que más has escuchado; la primera es la más escuchada.
+      Se actualiza sola cada vez que usas la app (al reordenar o con el acceso directo), solo si cambió.</p>
+      <label class="sub" style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+        <input type="checkbox" id="topActivo" style="width:20px;height:20px;accent-color:var(--acc)" onchange="cambiarTop(this.checked)">
+        Mantener la playlist «Mis 50 más escuchadas»</label>
+      <button id="bTop" class="sec" onclick="topAhora()">Actualizar ahora</button>
+      <p id="topEstado" class="sub"></p><div id="m6"></div><div id="topLista"></div>
       <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
       <h2>Historial descargado de Spotify</h2>
       <p class="sub">Si pediste tus datos a Spotify (Cuenta → Privacidad), elige aquí los archivos .json de tu historial
@@ -288,10 +297,31 @@ async function cancionesDe(pid) {
 // Se guarda solo la última vez que sonó cada canción (por identificador y por artista+nombre).
 const claveNombre = (artista, cancion) => (artista || "").trim().toLowerCase() + "\u0001" + (cancion || "").trim().toLowerCase();
 function anotar(h, uri, artista, nombre, ts) {
+  if (!ts) return;
   if (uri && ts > (h.porUri[uri] || 0)) h.porUri[uri] = ts;
   if (nombre) { const k = claveNombre(artista, nombre); if (ts > (h.porNombre[k] || 0)) h.porNombre[k] = ts; }
+  contar(h, uri, artista, nombre, ts);
 }
-function historial() { return leer("historial", { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 }); }
+
+// Conteo de reproducciones por canción. La misma escucha puede llegar de varias fuentes (Spotify, ListenBrainz,
+// archivo descargado) con unos minutos de diferencia entre inicio y fin: dentro de 7 minutos cuenta como una sola.
+const MARGEN_MISMA_ESCUCHA = 420;
+const artistaPrincipal = a => (a || "").split(/,|&| feat\.? | ft\.? | x | y /i)[0].trim().toLowerCase();
+function contar(h, uri, artista, nombre, ts) {
+  if (!nombre || (uri && uri.startsWith("spotify:local:"))) return;
+  const k = artistaPrincipal(artista) + "\u0001" + (nombre || "").trim().toLowerCase();
+  const e = h.plays[k] || (h.plays[k] = { n: nombre, a: artista || "", u: "", t: [] });
+  if (uri && uri.startsWith("spotify:track:")) e.u = uri;
+  let lo = 0, hi = e.t.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (e.t[m] < ts) lo = m + 1; else hi = m; }
+  if ((lo < e.t.length && e.t[lo] - ts < MARGEN_MISMA_ESCUCHA) || (lo > 0 && ts - e.t[lo - 1] < MARGEN_MISMA_ESCUCHA)) return;
+  e.t.splice(lo, 0, ts);
+}
+function historial() {
+  const h = leer("historial", { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 });
+  if (!h.plays) { h.plays = {}; h.lbDesde = 0; h.lbTotal = 0; h.conteoDesde = Date.now(); }  // vuelve a descargar ListenBrainz para contar
+  return h;
+}
 
 function uriDeEscucha(meta) {
   const info = meta.additional_info || {};
@@ -355,6 +385,8 @@ async function actualizarHistorial(avance) {
   let nuevas = 0;
   try { nuevas = await actualizarListenBrainz(h, avance); }
   catch (e) { avisos.push("No pude leer ListenBrainz: " + e.message); }
+  try { await actualizarTop50(h); }
+  catch (e) { if (e instanceof SinSesion) throw e; avisos.push("No pude actualizar tu playlist de las 50 más escuchadas: " + e.message); }
   guardar("historial", h);
   if (!h.lbUsuario) avisos.push("Sin ListenBrainz solo se usan tus últimas 50 reproducciones. Conéctalo en la pestaña Historial.");
   return { h, nuevas, avisos };
@@ -744,6 +776,7 @@ async function restaurar(c) {
 }
 
 function pintarHistorial() {
+  pintarTop();
   const h = historial();
   $("lbUser").value = $("lbUser").value || h.lbUsuario;
   $("lbEstado").textContent = h.lbUsuario
@@ -825,6 +858,63 @@ async function buscarRepetidas() {
   $("bRep").disabled = false;
 }
 
+// ---------------------------------------------------------------- las 50 más escuchadas
+function masEscuchadas(h, n = 50) {
+  return Object.values(h.plays).filter(e => e.u && e.t.length)
+    .sort((a, b) => b.t.length - a.t.length || b.t[b.t.length - 1] - a.t[a.t.length - 1]).slice(0, n);
+}
+
+async function actualizarTop50(h, forzar) {
+  const cfg = leer("top50", { activo: false, id: null, uris: [] });
+  if (!cfg.activo && !forzar) return null;
+  const uris = masEscuchadas(h).map(e => e.u);
+  if (!uris.length) return null;
+  if (!forzar && cfg.id && uris.join() === (cfg.uris || []).join()) return { cambio: false, id: cfg.id };
+  const crear = async () => (await spotify("POST", "/me/playlists", {
+    name: "Mis 50 más escuchadas", public: false,
+    description: "La primera es la que más he escuchado. Se actualiza sola con la app Reordenar.",
+  })).id;
+  if (!cfg.id) cfg.id = await crear();
+  try { await spotify("PUT", `/playlists/${cfg.id}/items`, { uris }); }
+  catch (e) {
+    if (!/error 40[34]/.test(e.message)) throw e;   // la borraste en Spotify: se crea otra
+    cfg.id = await crear();
+    await spotify("PUT", `/playlists/${cfg.id}/items`, { uris });
+  }
+  cfg.uris = uris; cfg.activo = true; cfg.actualizada = Date.now();
+  guardar("top50", cfg);
+  return { cambio: true, id: cfg.id };
+}
+
+function pintarTop() {
+  const h = historial(), cfg = leer("top50", { activo: false });
+  $("topActivo").checked = !!cfg.activo;
+  const top = masEscuchadas(h, 10);
+  $("topLista").innerHTML = top.length ? "<table><tbody>" + top.map((e, i) =>
+    `<tr><td class="n">${i + 1}</td><td>${esc(e.n)}<br><span class="sub">${esc(e.a)}</span></td><td class="f">${e.t.length} veces</td></tr>`).join("") + "</tbody></table>"
+    : '<p class="sub">Todavía no hay reproducciones contadas. Importa tu historial abajo o conecta ListenBrainz.</p>';
+  $("topEstado").textContent = cfg.actualizada ? `Última actualización de la playlist: ${new Date(cfg.actualizada).toLocaleString("es")}.` : "";
+}
+
+async function topAhora() {
+  $("bTop").disabled = true; mensaje("m6", "Actualizando…");
+  await seguro(async () => {
+    const h = historial();
+    await actualizarListenBrainz(h, t => mensaje("m6", t)).catch(() => {});
+    const r = await actualizarTop50(h, true);
+    guardar("historial", h);
+    mensaje("m6", r ? "Listo: la playlist «Mis 50 más escuchadas» está al día en Spotify." : "Todavía no hay reproducciones contadas.", r ? "ok" : "err");
+    pintarTop();
+  }, "m6");
+  $("bTop").disabled = false;
+}
+
+function cambiarTop(activo) {
+  const cfg = leer("top50", { activo: false, id: null, uris: [] });
+  cfg.activo = activo; guardar("top50", cfg);
+  if (activo) topAhora();
+}
+
 // Cuenta una reproducción si sonó al menos 30 segundos, como Spotify.
 async function importarArchivos(archivos) {
   const h = historial();
@@ -855,6 +945,7 @@ async function importarArchivos(archivos) {
                  : "No encontré reproducciones en esos archivos. Elige los que se llaman Streaming_History_Audio_… o StreamingHistory_music_….";
   if (malos.length) t += `\nNo pude leer: ${malos.join(", ")}.`;
   mensaje("m5", t, usadas ? "ok" : "err");
+  pintarTop();
 }
 
 function salir() { localStorage.removeItem("token"); yo = null; mostrar("pasoLogin"); }
