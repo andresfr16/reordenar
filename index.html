@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 13</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 14</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -616,8 +616,11 @@ async function pintarListas() {
     const lista = await cargarPlaylists();
     if (!lista.length) { $("listas").textContent = "No encontré playlists creadas por ti."; return; }
     const marcadas = new Set(leer("marcadas", []));
+    // Primero la que reordenaste más recientemente; las que nunca has reordenado, al final en el orden de Spotify.
+    const re = leer("reordenadas", {});
+    const ordenadas = lista.map((p, i) => ({ p, i })).sort((a, b) => (re[b.p.id] || 0) - (re[a.p.id] || 0) || a.i - b.i).map(x => x.p);
     $("listas").innerHTML = "";
-    for (const p of lista) {
+    for (const p of ordenadas) {
       const fila = document.createElement("div"); fila.className = "pl-fila";
       const cb = document.createElement("input"); cb.type = "checkbox"; cb.value = p.id; cb.checked = marcadas.has(p.id);
       cb.setAttribute("aria-label", "Marcar " + p.nombre); cb.onchange = contarMarcadas;
@@ -677,7 +680,10 @@ async function reordenarVarias(automatico) {
       mostrarAvance(`«${p.nombre}»: leyendo…`);
       try {
         const v = await preparar(p, h);
-        if (v.canciones.length < 2 || v.sinCambios) { lineas.push(`✓ «${p.nombre}»: ya estaba en orden.`); continue; }
+        if (v.canciones.length < 2 || v.sinCambios) {
+          const re = leer("reordenadas", {}); re[p.id] = Date.now(); guardar("reordenadas", re);
+          lineas.push(`✓ «${p.nombre}»: ya estaba en orden.`); continue;
+        }
         const r = await aplicarPreparada(v, t => mostrarAvance(`«${p.nombre}»: ${t}`));
         if (r.necesita) { lineas.push(`✗ «${p.nombre}»: no se tocó. Necesita ${r.necesita} llamadas para conservar las fechas; reordénala sola (tocando su nombre) o desmarca "Conservar la fecha".`); continue; }
         lineas.push(r.error ? `✗ «${p.nombre}»: ${r.error}` : `✓ «${p.nombre}»: reordenada (${v.canciones.length} canciones).`);
@@ -689,6 +695,7 @@ async function reordenarVarias(automatico) {
       }
     }
     lineas.push("En Spotify desactiva el modo aleatorio y reproduce cada lista desde la primera canción.");
+    await pintarListas();
     mensaje("m1", lineas.join("\n"), lineas.some(l => l.startsWith("✗")) ? "err" : "ok");
   }, "m1");
   $("bVarias").disabled = false;
@@ -736,6 +743,7 @@ async function aplicar() {
     }
     if (r.error) return mensaje("m1", r.error, "err");
     vista = null;
+    pintarListas();
     mensaje("m1", r.texto, r.ok ? "ok" : "err");
   }, "m1");
 }
