@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 18</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 19</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -963,7 +963,13 @@ async function actualizarTop50(h, forzar) {
   const uris = masEscuchadas(h).map(e => e.u);
   if (!uris.length) return null;
   if (!forzar && cfg.id && uris.join() === (cfg.uris || []).join()) return { cambio: false, id: cfg.id };
-  const crear = async () => (await spotify("POST", "/me/playlists", {
+  const crear = async () => {
+    // Si ya existe (por ejemplo, la creaste desde otro dispositivo), se reutiliza en vez de crear otra.
+    const lista = playlists.length ? playlists : await cargarPlaylists();
+    const existente = lista.find(p => p.nombre === "Mis 50 más escuchadas" && p.id !== cfg.id);
+    return existente ? existente.id : crearNueva();
+  };
+  const crearNueva = async () => (await spotify("POST", "/me/playlists", {
     name: "Mis 50 más escuchadas", public: false,
     description: "La primera es la que más he escuchado. Se actualiza sola con la app Reordenar.",
   })).id;
