@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 17</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 18</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -116,6 +116,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
       <label class="btn" style="cursor:pointer">Elegir archivos .json
         <input type="file" id="archivosHist" accept=".json,application/json" multiple style="display:none" onchange="importarArchivos(this.files)"></label>
       <div id="m5"></div>
+      <p id="espacio" class="sub" style="margin-top:14px"></p>
       <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
       <button class="sec" onclick="salir()">Cerrar sesión de Spotify en este dispositivo</button>
     </section>
@@ -350,6 +351,14 @@ async function cargarHistorial() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
 function historial() { return H; }
+// Cuánto espacio usa la página y cuánto le deja el navegador.
+async function espacio() {
+  if (!navigator.storage || !navigator.storage.estimate) return null;
+  const { usage = 0, quota = 0 } = await navigator.storage.estimate();
+  const persistente = navigator.storage.persisted ? await navigator.storage.persisted() : false;
+  return { usado: usage, total: quota, fraccion: quota ? usage / quota : 0, persistente };
+}
+const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + " MB";
 async function guardarHistorial(h) { H = h; await idbOp("readwrite", st => st.put(h, "historial")); }
 
 function migrarHistorial(h) {
@@ -435,6 +444,8 @@ async function actualizarHistorial(avance) {
   try { await actualizarTop50(h); }
   catch (e) { if (e instanceof SinSesion) throw e; avisos.push("No pude actualizar tu playlist de las 50 más escuchadas: " + e.message); }
   await guardarHistorial(h);
+  const e = await espacio().catch(() => null);
+  if (e && e.fraccion > 0.8) avisos.push(`El almacenamiento del navegador está casi lleno (${mb(e.usado)} de ${mb(e.total)}). Libera espacio en el teléfono para que el historial se siga guardando.`);
   if (!h.lbUsuario) avisos.push("Sin ListenBrainz solo se usan tus últimas 50 reproducciones. Conéctalo en la pestaña Historial.");
   return { h, nuevas, avisos };
 }
@@ -853,6 +864,12 @@ async function restaurar(c) {
 
 function pintarHistorial() {
   pintarTop();
+  espacio().then(e => {
+    if (!e) return;
+    $("espacio").innerHTML = `Almacenamiento: ${mb(e.usado)} usados de ${mb(e.total)} disponibles para esta página` +
+      (e.persistente ? " (protegido: el navegador no lo borrará por falta de espacio)." : ".") +
+      (e.fraccion > 0.8 ? ' <span class="err">Está casi lleno.</span>' : "");
+  }).catch(() => {});
   const h = historial();
   $("lbUser").value = $("lbUser").value || h.lbUsuario;
   $("lbEstado").textContent = h.lbUsuario
