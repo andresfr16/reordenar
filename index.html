@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 14</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 15</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -646,9 +646,17 @@ async function preparar(p, h) {
   const snapshot = await instantanea(p.id);
   const canciones = await cancionesConCache(p.id, snapshot);
   const fechas = canciones.map(c => ultimaVez(c, h));
+  // Spotify no registra cuándo suenan los archivos locales. Si la lista empieza con uno, se da por hecho
+  // que acaba de sonar (la escuchaste desde el principio) y se le pone la hora actual.
+  let localPrimera = null;
+  const c0 = canciones[0];
+  if (c0 && c0.uri && c0.uri.startsWith("spotify:local:")) {
+    localPrimera = { uri: c0.uri, artista: c0.artistas[0] || "", nombre: c0.nombre, ts: Math.floor(Date.now() / 1000) };
+    fechas[0] = localPrimera.ts;
+  }
   const primeraVez = !leer("reordenadas", {})[p.id];
   const orden = calcularOrden(fechas, primeraVez, canciones.map(c => c.disponible));
-  return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, sinCambios: orden.every((v, i) => v === i) };
+  return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, localPrimera, sinCambios: orden.every((v, i) => v === i) };
 }
 
 const conservarFechas = () => leer("conservarFechas", true);
@@ -657,7 +665,14 @@ const textoMuchas = n => `Para conservar las fechas en que se agregaron las canc
 async function aplicarPreparada(v, avance, permitirMuchas) {
   const r = await aplicarUris(v.playlist, v.canciones, v.orden.map(i => v.canciones[i].uri), avance, v.snapshot,
                               { conservar: conservarFechas(), permitirMuchas });
-  if (!r.error) { const re = leer("reordenadas", {}); re[v.playlist.id] = Date.now(); guardar("reordenadas", re); }
+  if (!r.error) {
+    const re = leer("reordenadas", {}); re[v.playlist.id] = Date.now(); guardar("reordenadas", re);
+    if (v.localPrimera) {   // se guarda en el historial solo si el reordenamiento se aplicó
+      const h = historial(), l = v.localPrimera;
+      anotar(h, l.uri, l.artista, l.nombre, l.ts);
+      guardar("historial", h);
+    }
+  }
   return r;
 }
 
