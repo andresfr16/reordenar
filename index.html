@@ -41,7 +41,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 16</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 17</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -322,8 +322,38 @@ function contar(h, uri, artista, nombre, ts) {
   if ((lo < e.t.length && e.t[lo] - ts < MARGEN_MISMA_ESCUCHA) || (lo > 0 && ts - e.t[lo - 1] < MARGEN_MISMA_ESCUCHA)) return;
   e.t.splice(lo, 0, ts);
 }
-function historial() {
-  const h = leer("historial", { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 });
+// El historial puede pesar varios MB: se guarda en IndexedDB (mucho más espacio que localStorage)
+// y se mantiene una copia en memoria mientras la página está abierta.
+let H = null;
+function idb() {
+  return idb.p || (idb.p = new Promise((ok, mal) => {
+    const r = indexedDB.open("reordenar", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("datos");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => mal(r.error);
+  }));
+}
+async function idbOp(modo, fn) {
+  const db = await idb();
+  return new Promise((ok, mal) => {
+    const tx = db.transaction("datos", modo), req = fn(tx.objectStore("datos"));
+    tx.oncomplete = () => ok(req.result);
+    tx.onerror = tx.onabort = () => mal(tx.error || new Error("No pude guardar en el almacenamiento del navegador."));
+  });
+}
+async function cargarHistorial() {
+  let h = await idbOp("readonly", st => st.get("historial"));
+  const viejo = localStorage.getItem("historial");
+  if (!h && viejo) h = JSON.parse(viejo);
+  H = migrarHistorial(h);
+  if (viejo) { await idbOp("readwrite", st => st.put(H, "historial")); localStorage.removeItem("historial"); }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+function historial() { return H; }
+async function guardarHistorial(h) { H = h; await idbOp("readwrite", st => st.put(h, "historial")); }
+
+function migrarHistorial(h) {
+  h = h || { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 };
   if (!h.plays) { h.plays = {}; h.lbDesde = 0; h.lbTotal = 0; h.conteoDesde = Date.now(); }  // vuelve a descargar ListenBrainz para contar
   if (!h.porIsrc) {
     // Versión 16: también se empareja por código ISRC y por nombre tolerante. Se reconstruye con lo que ya hay
@@ -404,7 +434,7 @@ async function actualizarHistorial(avance) {
   catch (e) { avisos.push("No pude leer ListenBrainz: " + e.message); }
   try { await actualizarTop50(h); }
   catch (e) { if (e instanceof SinSesion) throw e; avisos.push("No pude actualizar tu playlist de las 50 más escuchadas: " + e.message); }
-  guardar("historial", h);
+  await guardarHistorial(h);
   if (!h.lbUsuario) avisos.push("Sin ListenBrainz solo se usan tus últimas 50 reproducciones. Conéctalo en la pestaña Historial.");
   return { h, nuevas, avisos };
 }
@@ -690,7 +720,7 @@ async function aplicarPreparada(v, avance, permitirMuchas) {
     if (v.localPrimera) {   // se guarda en el historial solo si el reordenamiento se aplicó
       const h = historial(), l = v.localPrimera;
       anotar(h, l.uri, l.artista, l.nombre, l.ts);
-      guardar("historial", h);
+      await guardarHistorial(h);
     }
   }
   return r;
@@ -839,9 +869,9 @@ async function guardarLb() {
   $("bLb").disabled = true;
   mensaje("m3", usuario ? "Conectando con ListenBrainz…" : "");
   try {
-    if (!usuario) { guardar("historial", h); mensaje("m3", "ListenBrainz desconectado.", "ok"); return; }
+    if (!usuario) { await guardarHistorial(h); mensaje("m3", "ListenBrainz desconectado.", "ok"); return; }
     const nuevas = await actualizarListenBrainz(h, t => mensaje("m3", t));
-    guardar("historial", h);
+    await guardarHistorial(h);
     mensaje("m3", `Conectado. ${nuevas} escuchas descargadas.` + (h.lbTotal ? "" : " Si acabas de conectar Spotify en ListenBrainz, puede tardar un rato en empezar a registrar."), "ok");
   } catch (e) {
     h.lbUsuario = anterior;
@@ -948,7 +978,7 @@ async function topAhora() {
     const h = historial();
     await actualizarListenBrainz(h, t => mensaje("m6", t)).catch(() => {});
     const r = await actualizarTop50(h, true);
-    guardar("historial", h);
+    await guardarHistorial(h);
     mensaje("m6", r ? "Listo: la playlist «Mis 50 más escuchadas» está al día en Spotify." : "Todavía no hay reproducciones contadas.", r ? "ok" : "err");
     pintarTop();
   }, "m6");
@@ -984,8 +1014,8 @@ async function importarArchivos(archivos) {
       }
     }
   }
-  try { guardar("historial", h); }
-  catch (e) { $("archivosHist").value = ""; return mensaje("m5", "El historial es demasiado grande para guardarlo en este navegador. Prueba con menos archivos (por ejemplo, solo los más recientes).", "err"); }
+  try { await guardarHistorial(h); }
+  catch (e) { $("archivosHist").value = ""; return mensaje("m5", "No pude guardar el historial en este navegador: " + e.message, "err"); }
   $("archivosHist").value = "";
   let t = usadas ? `Listo: ${usadas} reproducciones importadas (de ${leidas} registros; las de menos de 30 segundos no cuentan). Ya se tienen en cuenta al reordenar.`
                  : "No encontré reproducciones en esos archivos. Elige los que se llaman Streaming_History_Audio_… o StreamingHistory_music_….";
@@ -997,6 +1027,8 @@ async function importarArchivos(archivos) {
 function salir() { localStorage.removeItem("token"); yo = null; mostrar("pasoLogin"); }
 
 async function inicio() {
+  try { await cargarHistorial(); }
+  catch (e) { H = migrarHistorial(leer("historial", null)); mensaje("aviso", "No pude abrir el almacenamiento del navegador: " + e.message, "err"); }
   for (const k of Object.keys(localStorage)) if (/^cache2?_/.test(k)) localStorage.removeItem(k);  // copias de versiones anteriores
   const q = new URLSearchParams(location.search);
   if (q.get("code") || q.get("error")) {
