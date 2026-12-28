@@ -32,6 +32,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 .pl-fila input{width:22px;height:22px;flex:none;accent-color:var(--acc);margin:0 6px}
 .pl-fila button.pl{flex:1}
 .barra{position:sticky;bottom:0;background:var(--panel);padding:12px 0 4px;margin-top:8px;border-top:1px solid var(--line)}
+.mVarias{max-height:40vh;overflow:auto;margin-bottom:10px}.mVarias:empty{display:none}.mVarias .msg{margin-top:0}
 .tabs{display:flex;gap:8px;margin-top:16px;overflow-x:auto}
 .tabs button{background:transparent;color:var(--sub);border:1px solid #444;white-space:nowrap}
 .tabs button.on{background:var(--txt);color:#000;border-color:var(--txt)}
@@ -41,7 +42,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 19</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 20</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -66,7 +67,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
           <input type="checkbox" id="conservar" style="width:20px;height:20px;accent-color:var(--acc)" onchange="guardar('conservarFechas', this.checked)">
           Conservar la fecha en que se agregó cada canción</label>
         <div id="listas" class="lista sub">Cargando…</div>
-        <div id="barraVarias" class="barra oculto"><button id="bVarias" onclick="reordenarVarias()"></button></div>
+        <div id="barraVarias" class="barra oculto"><div id="mVarias" class="mVarias"></div><button id="bVarias" onclick="reordenarVarias()"></button></div>
       </div>
       <div id="vista" class="oculto">
         <div class="fila" style="justify-content:space-between"><h2 id="vNombre" style="margin:0"></h2>
@@ -697,6 +698,7 @@ async function pintarListas() {
 function marcadas() { return [...document.querySelectorAll("#listas input:checked")].map(x => x.value); }
 function contarMarcadas() {
   const ids = marcadas();
+  if (!$("bVarias").disabled) mensaje("mVarias", "");
   guardar("marcadas", ids);
   $("barraVarias").classList.toggle("oculto", !ids.length);
   $("bVarias").textContent = ids.length === 1 ? "Reordenar 1 playlist" : `Reordenar ${ids.length} playlists`;
@@ -746,7 +748,8 @@ async function reordenarVarias(automatico) {
   if (!automatico && !window.confirm(`¿Reordenar ${elegidas.map(p => "«" + p.nombre + "»").join(", ")}? Antes se guarda una copia de cada una.`)) return;
   $("bVarias").disabled = true;
   const lineas = [];
-  const mostrarAvance = t => mensaje("m1", [...lineas, t].join("\n"));
+  // Los mensajes van junto al botón (barra fija abajo), siempre a la vista.
+  const mostrarAvance = t => { mensaje("mVarias", [...lineas, t].join("\n")); $("mVarias").scrollTop = 1e9; };
   await seguro(async () => {
     mostrarAvance("Leyendo tu historial…");
     const { h, nuevas, avisos } = await actualizarHistorial(mostrarAvance);
@@ -772,8 +775,9 @@ async function reordenarVarias(automatico) {
     }
     lineas.push("En Spotify desactiva el modo aleatorio y reproduce cada lista desde la primera canción.");
     await pintarListas();
-    mensaje("m1", lineas.join("\n"), lineas.some(l => l.startsWith("✗")) ? "err" : "ok");
-  }, "m1");
+    mensaje("mVarias", lineas.join("\n"), lineas.some(l => l.startsWith("✗")) ? "err" : "ok");
+    $("mVarias").scrollTop = 1e9;
+  }, "mVarias");
   $("bVarias").disabled = false;
 }
 
