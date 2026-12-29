@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#121212">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icono.svg" type="image/svg+xml">
@@ -31,7 +31,11 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 .pl-fila{display:flex;align-items:center;gap:4px}
 .pl-fila input{width:22px;height:22px;flex:none;accent-color:var(--acc);margin:0 6px}
 .pl-fila button.pl{flex:1}
-.barra{position:sticky;bottom:0;background:var(--panel);padding:12px 0 4px;margin-top:8px;border-top:1px solid var(--line)}
+/* Fija al borde de la pantalla, con espacio para la barra de navegación del teléfono */
+.barra{position:fixed;left:0;right:0;bottom:0;z-index:10;background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -6px 16px #0008;
+  padding:12px max(16px,calc((100vw - 788px)/2)) calc(20px + env(safe-area-inset-bottom,0px))}
+.barra button{width:100%}
+#vista .tabla{max-height:none}
 .oida{display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 0;font-size:14px;white-space:nowrap}
 .oida input{width:20px!important;height:20px;flex:none;margin:0;padding:0}
 .mVarias{max-height:40vh;overflow:auto;margin-bottom:10px}.mVarias:empty{display:none}.mVarias .msg{margin-top:0}
@@ -44,7 +48,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 26</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 27</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -80,7 +84,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
         <p class="sub">Antes se guarda una copia del orden actual en este dispositivo.</p>
         <button class="sec" onclick="copiarDiagnostico()">Copiar diagnóstico</button>
         <textarea id="diag" class="oculto" readonly rows="8" style="width:100%;margin-top:10px;font-size:12px;box-sizing:border-box"></textarea>
-        <div id="barraVista" class="barra"><button id="bAplicar" onclick="aplicar()">Aplicar este orden en Spotify</button></div>
+        <div id="barraVista" class="barra"><button id="bAplicar" onclick="aplicar()">Aplicar este orden</button></div>
       </div>
       <div id="zonaM1"><div id="m1" class="mVarias"></div></div>
     </section>
@@ -1134,6 +1138,10 @@ async function importarArchivos(archivos) {
 
 function salir() { localStorage.removeItem("token"); yo = null; mostrar("pasoLogin"); }
 
+// Deja espacio al final de la página para que la barra fija no tape nada.
+const medirBarra = () => { document.body.style.paddingBottom = Math.max(0, ...[...document.querySelectorAll(".barra")].map(b => b.offsetHeight)) + "px"; };
+const observador = new ResizeObserver(medirBarra);
+document.querySelectorAll(".barra").forEach(b => observador.observe(b));
 async function inicio() {
   try { await cargarHistorial(); }
   catch (e) { H = migrarHistorial(leer("historial", null)); mensaje("aviso", "No pude abrir el almacenamiento del navegador: " + e.message, "err"); }
