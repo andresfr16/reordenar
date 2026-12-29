@@ -32,6 +32,8 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 .pl-fila input{width:22px;height:22px;flex:none;accent-color:var(--acc);margin:0 6px}
 .pl-fila button.pl{flex:1}
 .barra{position:sticky;bottom:0;background:var(--panel);padding:12px 0 4px;margin-top:8px;border-top:1px solid var(--line)}
+.oida{display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 0;font-size:14px;white-space:nowrap}
+.oida input{width:20px!important;height:20px;flex:none;margin:0;padding:0}
 .mVarias{max-height:40vh;overflow:auto;margin-bottom:10px}.mVarias:empty{display:none}.mVarias .msg{margin-top:0}
 .tabs{display:flex;gap:8px;margin-top:16px;overflow-x:auto}
 .tabs button{background:transparent;color:var(--sub);border:1px solid #444;white-space:nowrap}
@@ -42,7 +44,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 23</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 24</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -73,7 +75,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
         <div class="fila" style="justify-content:space-between"><h2 id="vNombre" style="margin:0"></h2>
           <button class="sec" onclick="volver()">← Otra</button></div>
         <p id="vResumen" class="sub"></p>
-        <div id="vIguales"></div>
+        <p class="sub">Si ya escuchaste alguna de las primeras 10 y sigue arriba, marca «Ya la escuché»: al aplicar pasará al final.</p>
         <div class="tabla"><table><tbody id="vFilas"></tbody></table></div>
         <button id="bAplicar" onclick="aplicar()">Aplicar este orden en Spotify</button>
         <p class="sub">Antes se guarda una copia del orden actual en este dispositivo.</p>
@@ -379,7 +381,7 @@ async function guardarHistorial(h) { H = h; await idbOp("readwrite", st => st.pu
 function migrarHistorial(h) {
   h = h || { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 };
   if (!h.plays) { h.plays = {}; h.lbDesde = 0; h.lbTotal = 0; h.conteoDesde = Date.now(); }  // vuelve a descargar ListenBrainz para contar
-  h.alias = h.alias || {}; h.noAlias = h.noAlias || {};
+  h.alias = h.alias || {}; delete h.noAlias;
   if (!h.releido23) { h.releido23 = true; h.lbDesde = 0; h.lbTotal = 0; }  // versión 23: se releen todos los artistas de cada escucha
   if (!h.releido21) {
     // Versión 21: se vuelve a leer todo ListenBrainz (podían faltar escuchas que llegaron con retraso)
@@ -481,39 +483,6 @@ function ultimaVez(c, h) {
   }
   return mejor;
 }
-// A veces la playlist guarda una edición y Spotify reproduce otra con distinto título o artista. Busca escuchas recientes
-// que no corresponden a ninguna canción de la lista y se parecen a una de ella, para que el usuario confirme.
-function posiblesIguales(canciones, fechas, h) {
-  const palabras = n => nombreBase(n).split(" ").filter(x => x.length >= 4).map(x => x.slice(0, 5));
-  const deLista = new Set(), uris = new Set();
-  for (const c of canciones) {
-    if (c.uri) uris.add(c.uri); if (c.uriAlt) uris.add(c.uriAlt);
-    for (const a of c.artistas) for (const x of [artistaPrincipal(sinTildes(a)), ...partesArtista(a)]) deLista.add(x + "\u0001" + nombreBase(c.nombre));
-  }
-  const usadas = new Set(Object.values(h.alias).flat()), desde = Date.now() / 1000 - 60 * 24 * 3600, sueltas = [];
-  for (const [k, e] of Object.entries(h.plays)) {
-    const t = e.t[e.t.length - 1] || 0;
-    if (t < desde || usadas.has(k) || uris.has(e.u) || partesArtista(e.a).some(a => deLista.has(a + "\u0001" + nombreBase(e.n)))) continue;
-    sueltas.push({ k, n: e.n, a: e.a, t, base: nombreBase(e.n), pal: palabras(e.n), art: new Set(partesArtista(e.a)) });
-  }
-  const res = [];
-  canciones.forEach((c, i) => {
-    if (!c.uri || c.disponible === false) return;
-    const base = nombreBase(c.nombre), pal = palabras(c.nombre), arts = c.artistas.flatMap(partesArtista), no = h.noAlias[c.uri] || [];
-    let mejor = null;
-    for (const s of sueltas) {
-      if (s.t <= fechas[i] || no.includes(s.k)) continue;
-      const mismoArtista = arts.some(a => s.art.has(a)), comunes = pal.filter(x => s.pal.includes(x)).length;
-      const puntos = base && base === s.base ? 2 : mismoArtista && comunes ? 1 + comunes / Math.max(pal.length, s.pal.length) : 0;
-      if (puntos && (!mejor || puntos > mejor.puntos || (puntos === mejor.puntos && s.t > mejor.s.t))) mejor = { i, s, puntos };
-    }
-    if (mejor) res.push(mejor);
-  });
-  // Cada escucha se propone para una sola canción: la que más se parece.
-  const vistas = new Set();
-  return res.sort((a, b) => b.puntos - a.puntos || a.i - b.i).filter(x => !vistas.has(x.s.k) && vistas.add(x.s.k)).sort((a, b) => a.i - b.i);
-}
-
 function fechaLegible(ts) {
   if (!ts) return "nunca";
   const d = new Date(ts * 1000), hoy = new Date();
@@ -782,7 +751,7 @@ function componer(p, canciones, snapshot, h) {
   }
   const primeraVez = !leer("reordenadas", {})[p.id];
   const orden = calcularOrden(fechas, primeraVez, canciones.map(c => c.disponible));
-  return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, localPrimera, iguales: posiblesIguales(canciones, fechas, h), sinCambios: orden.every((v, i) => v === i) };
+  return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, localPrimera, marcadasOidas: new Set(), ordenBase: orden, sinCambios: orden.every((v, i) => v === i) };
 }
 
 const conservarFechas = () => leer("conservarFechas", true);
@@ -796,6 +765,11 @@ async function aplicarPreparada(v, avance, permitirMuchas) {
   guardar("resultados", res);
   if (!r.error) {
     const re = leer("reordenadas", {}); re[v.playlist.id] = Date.now(); guardar("reordenadas", re);
+    if (v.marcadasOidas.size) {   // se guarda solo la fecha: no suma reproducciones a «Mis 50 más escuchadas»
+      const h = historial(), oidas = v.ordenBase.filter(i => v.marcadasOidas.has(i)), ahora = Math.floor(Date.now() / 1000);
+      oidas.forEach((i, n) => { h.porUri[v.canciones[i].uri] = ahora - oidas.length + 1 + n; });
+      await guardarHistorial(h);
+    }
     if (v.localPrimera) {   // se guarda en el historial solo si el reordenamiento se aplicó
       const h = historial(), l = v.localPrimera;
       anotar(h, l.uri, l.artista, l.nombre, l.ts);
@@ -825,7 +799,6 @@ async function reordenarVarias(automatico) {
       mostrarAvance(`«${p.nombre}»: leyendo…`);
       try {
         const v = await preparar(p, h);
-        if (v.iguales.length) lineas.push(`• «${p.nombre}»: ${v.iguales.length} ${v.iguales.length === 1 ? "canción sonó" : "canciones sonaron"} con otro nombre. Toca el nombre de la lista para confirmar.`);
         if (v.canciones.length < 2 || v.sinCambios) {
           const re = leer("reordenadas", {}); re[p.id] = Date.now(); guardar("reordenadas", re);
           lineas.push(`✓ «${p.nombre}»: ya estaba en orden.`); continue;
@@ -849,15 +822,6 @@ async function reordenarVarias(automatico) {
 }
 
 let vista = null;
-// Nombre de canción -> artistas con los que aparece en el historial (para detectar escuchas que no se emparejaron).
-function pistasDeHistorial(h) {
-  const m = new Map();
-  for (const e of Object.values(h.plays)) {
-    const k = nombreBase(e.n);
-    if (k) m.has(k) ? m.get(k).push(e.a) : m.set(k, [e.a]);
-  }
-  return m;
-}
 async function copiarDiagnostico() {
   const { playlist, canciones, fechas, orden, snapshot } = vista, h = historial(), f = t => t ? fechaLegible(t) : "nunca";
   const nuevo = new Map(orden.map((i, n) => [i, n + 1]));
@@ -894,25 +858,23 @@ function pintarVista(v) {
   if (sinCambios) r += "La playlist ya está en este orden.";
   $("vResumen").textContent = r;
   $("vFilas").innerHTML = orden.map((i, n) => { const c = canciones[i];
-    return `<tr><td class="n">${n + 1}</td><td>${esc(c.nombre)}<br><span class="sub">${esc(c.artistas[0] || "")}</span></td><td class="f">${c.disponible === false ? '<span class="err">no disponible</span>' : esc(fechaLegible(fechas[i]))}</td></tr>`; }).join("");
+    return `<tr><td class="n">${n + 1}</td><td>${esc(c.nombre)}<br><span class="sub">${esc(c.artistas[0] || "")}</span>${n < 10 && c.uri && c.disponible !== false ? `<label class="oida"><input type="checkbox" onchange="marcarOida(${i}, this)"> Ya la escuché</label>` : ""}</td><td class="f">${c.disponible === false ? '<span class="err">no disponible</span>' : esc(fechaLegible(fechas[i]))}</td></tr>`; }).join("");
   $("bAplicar").disabled = sinCambios;
-  const parecidas = pistasDeHistorial(h);
-  $("vFilas").querySelectorAll("tr").forEach((tr, n) => {   // "nunca", pero hay algo con el mismo nombre en el historial
-    const i = orden[n], c = canciones[i], otros = !fechas[i] && c.uri && parecidas.get(nombreBase(c.nombre));
-    if (otros) tr.cells[2].innerHTML += `<br><span class="sub">en tu historial: ${esc(otros.slice(0, 2).join("; "))}</span>`;
-  });
-  $("vIguales").innerHTML = v.iguales.length ? `<div class="msg"><b>¿Son la misma canción?</b> Spotify registró estas escuchas con otro título o artista. Confirma y la página lo recordará.` +
-    v.iguales.slice(0, 20).map((x, n) => { const c = canciones[x.i];
-      return `<div style="margin-top:12px"><b>${esc(c.nombre)}</b> · ${esc(c.artistas.join(", "))}<br><span class="sub">sonó como: ${esc(x.s.n)} · ${esc(x.s.a)} (${esc(fechaLegible(x.s.t))})</span><br>
-        <button class="sec" onclick="confirmarIgual(${n}, true)">Sí</button> <button class="sec" onclick="confirmarIgual(${n}, false)">No</button></div>`; }).join("") + `</div>` : "";
 }
-async function confirmarIgual(n, si) {
-  const v = vista, x = v && v.iguales[n];
-  if (!x) return;
-  const h = historial(), donde = si ? h.alias : h.noAlias, uri = v.canciones[x.i].uri;
-  donde[uri] = [...(donde[uri] || []), x.s.k];
-  pintarVista(componer(v.playlist, v.canciones, v.snapshot, h));
-  await seguro(() => guardarHistorial(h), "m1");
+// «Ya la escuché»: la canción cuenta como recién escuchada y pasa al final (antes de las no disponibles).
+// La fila no se mueve en pantalla, para poder marcar varias seguidas o desmarcarlas.
+function marcarOida(i, casilla) {
+  const v = vista;
+  if (!v) return;
+  const m = v.marcadasOidas;
+  casilla.checked ? m.add(i) : m.delete(i);
+  casilla.closest("tr").cells[2].textContent = casilla.checked ? "pasa al final" : fechaLegible(v.fechas[i]);
+  const resto = v.ordenBase.filter(x => !m.has(x)), oidas = v.ordenBase.filter(x => m.has(x));
+  const corte = resto.findIndex(x => v.canciones[x].disponible === false);
+  resto.splice(corte < 0 ? resto.length : corte, 0, ...oidas);
+  v.orden = resto;
+  v.sinCambios = v.orden.every((x, n) => x === n);
+  $("bAplicar").disabled = v.sinCambios;
 }
 async function verVista(p) {
   mensaje("m1", "Leyendo la playlist y tu historial…");
@@ -945,6 +907,7 @@ async function aplicar() {
     }
     if (r.error) return mensaje("m1", r.error, "err");
     vista = null;
+    document.querySelectorAll(".oida input").forEach(x => { x.disabled = true; });
     pintarListas();
     mensaje("m1", r.texto, r.ok ? "ok" : "err");
   }, "m1");
