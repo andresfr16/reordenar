@@ -44,7 +44,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 24</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 25</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -381,7 +381,7 @@ async function guardarHistorial(h) { H = h; await idbOp("readwrite", st => st.pu
 function migrarHistorial(h) {
   h = h || { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 };
   if (!h.plays) { h.plays = {}; h.lbDesde = 0; h.lbTotal = 0; h.conteoDesde = Date.now(); }  // vuelve a descargar ListenBrainz para contar
-  h.alias = h.alias || {}; delete h.noAlias;
+  delete h.alias; delete h.noAlias;   // versión 25: se olvidan las parejas confirmadas con «Sí»
   if (!h.releido23) { h.releido23 = true; h.lbDesde = 0; h.lbTotal = 0; }  // versión 23: se releen todos los artistas de cada escucha
   if (!h.releido21) {
     // Versión 21: se vuelve a leer todo ListenBrainz (podían faltar escuchas que llegaron con retraso)
@@ -476,10 +476,6 @@ function ultimaVez(c, h) {
   let mejor = Math.max(h.porUri[c.uri] || 0, (c.uriAlt && h.porUri[c.uriAlt]) || 0, (c.isrc && h.porIsrc[c.isrc]) || 0);
   for (const a of c.artistas.slice(0, 3)) {
     mejor = Math.max(mejor, h.porNombre[claveNombre(a, c.nombre)] || 0, h.porSuelta[claveSuelta(a, c.nombre)] || 0);
-  }
-  for (const k of h.alias[c.uri] || []) {   // canciones que confirmaste como la misma
-    const t = (h.plays[k] || { t: [] }).t;
-    mejor = Math.max(mejor, t[t.length - 1] || 0);
   }
   return mejor;
 }
