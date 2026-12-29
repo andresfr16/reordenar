@@ -42,7 +42,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 20</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 21</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -300,7 +300,7 @@ async function cancionesDe(pid) {
 // Se guarda solo la última vez que sonó cada canción (por identificador y por artista+nombre).
 const claveNombre = (artista, cancion) => (artista || "").trim().toLowerCase() + "\u0001" + (cancion || "").trim().toLowerCase();
 // Clave más tolerante: primer artista y nombre sin "- Remastered", "(feat. …)", tildes, etc.
-const claveSuelta = (artista, nombre) => artistaPrincipal(artista) + "\u0001" + nombreBase(nombre);
+const claveSuelta = (artista, nombre) => artistaPrincipal(artista).normalize("NFD").replace(/[\u0300-\u036f]/g, "") + "\u0001" + nombreBase(nombre);
 function anotar(h, uri, artista, nombre, ts, isrc) {
   if (!ts) return;
   const mayor = (m, k) => { if (k && ts > (m[k] || 0)) m[k] = ts; };
@@ -365,14 +365,12 @@ async function guardarHistorial(h) { H = h; await idbOp("readwrite", st => st.pu
 function migrarHistorial(h) {
   h = h || { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 };
   if (!h.plays) { h.plays = {}; h.lbDesde = 0; h.lbTotal = 0; h.conteoDesde = Date.now(); }  // vuelve a descargar ListenBrainz para contar
-  if (!h.porIsrc) {
-    // Versión 16: también se empareja por código ISRC y por nombre tolerante. Se reconstruye con lo que ya hay
-    // y se vuelve a descargar ListenBrainz (trae el ISRC de cada escucha).
-    h.porIsrc = {}; h.porSuelta = {}; h.lbDesde = 0;
+  if (!h.releido21) {
+    // Versión 21: se vuelve a leer todo ListenBrainz (podían faltar escuchas que llegaron con retraso)
+    // y se rehace el índice por nombre, que ahora también ignora las tildes del artista.
+    h.releido21 = true; h.lbDesde = 0; h.lbTotal = 0; h.porIsrc = h.porIsrc || {}; h.porSuelta = {};
     for (const e of Object.values(h.plays)) {
-      const ts = e.t[e.t.length - 1];
-      if (!ts) continue;
-      const k = claveSuelta(e.a, e.n);
+      const ts = e.t[e.t.length - 1], k = claveSuelta(e.a, e.n);
       if (ts > (h.porSuelta[k] || 0)) h.porSuelta[k] = ts;
     }
   }
@@ -403,6 +401,9 @@ async function listenbrainz(ruta, params) {
 async function actualizarListenBrainz(h, avance) {
   if (!h.lbUsuario) return 0;
   const ruta = `/user/${encodeURIComponent(h.lbUsuario)}/listens`;
+  // Algunas escuchas llegan a ListenBrainz con horas o días de retraso, cuando ya se leyeron otras más nuevas.
+  // Por eso siempre se releen los últimos 7 días; lo repetido no se cuenta dos veces.
+  const limite = h.lbDesde - 7 * 24 * 3600;
   let hasta = null, nuevas = 0, masReciente = h.lbDesde;
   while (true) {
     const params = { count: 100 };
@@ -412,12 +413,12 @@ async function actualizarListenBrainz(h, avance) {
     let llego = false;
     for (const x of escuchas) {
       const ts = x.listened_at || 0;
-      if (ts <= h.lbDesde) { llego = true; continue; }
+      if (ts <= limite) { llego = true; continue; }
       const m = x.track_metadata || {};
       const info = m.additional_info || {};
       anotar(h, uriDeEscucha(m), (info.artist_names || [])[0] || m.artist_name, m.track_name, ts, info.isrc);
+      if (ts > h.lbDesde) nuevas++;
       masReciente = Math.max(masReciente, ts);
-      nuevas++;
     }
     const minimo = Math.min(...escuchas.map(x => x.listened_at || 0));
     if (llego || (hasta && minimo >= hasta)) break;
@@ -782,6 +783,15 @@ async function reordenarVarias(automatico) {
 }
 
 let vista = null;
+// Nombre de canción -> artistas con los que aparece en el historial (para detectar escuchas que no se emparejaron).
+function pistasDeHistorial(h) {
+  const m = new Map();
+  for (const e of Object.values(h.plays)) {
+    const k = nombreBase(e.n);
+    if (k) m.has(k) ? m.get(k).push(e.a) : m.set(k, [e.a]);
+  }
+  return m;
+}
 async function verVista(p) {
   mensaje("m1", "Leyendo la playlist y tu historial…");
   await seguro(async () => {
@@ -803,6 +813,11 @@ async function verVista(p) {
       return `<tr><td class="n">${n + 1}</td><td>${esc(c.nombre)}<br><span class="sub">${esc(c.artistas[0] || "")}</span></td><td class="f">${c.disponible === false ? '<span class="err">no disponible</span>' : esc(fechaLegible(fechas[i]))}</td></tr>`; }).join("");
     $("bAplicar").disabled = sinCambios;
     const hace24 = Date.now() / 1000 - 24 * 3600;
+    const parecidas = pistasDeHistorial(h);
+    $("vFilas").querySelectorAll("tr").forEach((tr, n) => {   // "nunca", pero hay algo con el mismo nombre en el historial
+      const i = orden[n], c = canciones[i], otros = !fechas[i] && c.uri && parecidas.get(nombreBase(c.nombre));
+      if (otros) tr.cells[2].innerHTML += `<br><span class="sub">en tu historial: ${esc(otros.slice(0, 2).join("; "))}</span>`;
+    });
     const recientes = fechas.filter(f => f > hace24).length;
     const extra = [h.lbUsuario ? `ListenBrainz: ${nuevas} escuchas nuevas descargadas.` : "",
                    `${recientes} ${recientes === 1 ? "canción de esta lista sonó" : "canciones de esta lista sonaron"} en las últimas 24 horas.`, ...avisos].filter(Boolean).join("\n");
