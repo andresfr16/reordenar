@@ -42,7 +42,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span style="opacity:.6">· versión 21</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 22</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -76,6 +76,8 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
         <div class="tabla"><table><tbody id="vFilas"></tbody></table></div>
         <button id="bAplicar" onclick="aplicar()">Aplicar este orden en Spotify</button>
         <p class="sub">Antes se guarda una copia del orden actual en este dispositivo.</p>
+        <button class="sec" onclick="copiarDiagnostico()">Copiar diagnóstico</button>
+        <textarea id="diag" class="oculto" readonly rows="8" style="width:100%;margin-top:10px;font-size:12px;box-sizing:border-box"></textarea>
       </div>
       <div id="m1"></div>
     </section>
@@ -199,7 +201,7 @@ async function spotify(metodo, ruta, cuerpo) {
   for (let intento = 0; intento < 6; intento++) {
     let r;
     try {
-      r = await fetch(url, { method: metodo, headers: { Authorization: "Bearer " + await token(), "Content-Type": "application/json" },
+      r = await fetch(url, { method: metodo, cache: "no-store", headers: { Authorization: "Bearer " + await token(), "Content-Type": "application/json" },
                              body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo) });
     } catch (e) {
       if (e instanceof SinSesion) throw e;
@@ -253,6 +255,12 @@ function guardarCache(pid, snapshot, canciones) {
   if (!snapshot) return;
   try { guardar("cache3_" + pid, { snapshot, canciones, leida: Date.now() }); } catch (e) { localStorage.removeItem("cache3_" + pid); }
 }
+// Compara el principio de la lista con lo que Spotify tiene de verdad (1 llamada).
+async function coincideConSpotify(pid, canciones) {
+  const datos = await spotify("GET", `/playlists/${pid}/items?limit=50&market=from_token`);
+  const reales = (datos.items || []).map(deItem);
+  return reales.length === Math.min(50, canciones.length) && reales.every((c, i) => c.uri === canciones[i].uri);
+}
 async function cancionesConCache(pid, snapshot) {
   const cache = leer("cache3_" + pid, null);
   const anotarNoDisp = lista => {
@@ -260,7 +268,8 @@ async function cancionesConCache(pid, snapshot) {
     return lista;
   };
   // La disponibilidad cambia sin que cambie la playlist: la copia local vale como máximo un día.
-  const vigente = cache && snapshot && cache.snapshot === snapshot && Date.now() - (cache.leida || 0) < 24 * 3600 * 1000;
+  const vigente = cache && snapshot && cache.snapshot === snapshot && Date.now() - (cache.leida || 0) < 24 * 3600 * 1000
+                  && await coincideConSpotify(pid, cache.canciones);
   if (vigente) {
     // Revisa una por una las que no estaban disponibles, por si volvieron (pocas llamadas).
     const revisar = cache.canciones.filter(c => c.uri && c.uri.startsWith("spotify:track:") && c.disponible === false).slice(0, 20);
@@ -279,9 +288,7 @@ async function cancionesConCache(pid, snapshot) {
   return canciones;
 }
 
-async function cancionesDe(pid) {
-  // market=from_token hace que Spotify diga si cada canción se puede reproducir en tu país (is_playable).
-  return (await paginar(`/playlists/${pid}/items?limit=50&market=from_token`)).map(e => {
+function deItem(e) {
     const o = e && (e.item || e.track);
     if (o && o.uri) {
       let artistas = (o.artists || []).map(a => a.name || "");
@@ -293,7 +300,10 @@ async function cancionesDe(pid) {
                nombre: o.name || "", artistas, disponible: local || o.is_playable !== false };
     }
     return { uri: null, nombre: "(no disponible)", artistas: [], disponible: false };
-  });
+}
+async function cancionesDe(pid) {
+  // market=from_token hace que Spotify diga si cada canción se puede reproducir en tu país (is_playable).
+  return (await paginar(`/playlists/${pid}/items?limit=50&market=from_token`)).map(deItem);
 }
 
 // ---------------------------------------------------------------- historial
@@ -388,7 +398,7 @@ function uriDeEscucha(meta) {
 async function listenbrainz(ruta, params) {
   for (let intento = 0; intento < 5; intento++) {
     let r;
-    try { r = await fetch(LB + ruta + "?" + new URLSearchParams(params)); }
+    try { r = await fetch(LB + ruta + "?" + new URLSearchParams(params), { cache: "no-store" }); }
     catch (e) { if (intento < 4) { await esperar(3000); continue; } throw new Error("No hay conexión con ListenBrainz."); }
     if (r.ok) return r.json();
     if (r.status === 404) throw new Error("No existe ese usuario de ListenBrainz.");
@@ -653,7 +663,15 @@ async function aplicarUris(playlist, actuales, deseadas, avance, snapshot, opcio
   }
   const ok = true;
   const porUri = new Map(actuales.map(c => [c.uri, c]));
-  guardarCache(playlist.id, await instantanea(playlist.id), deseadas.map(u => porUri.get(u) || { uri: u, nombre: "(no disponible)", artistas: [], disponible: false }));
+  const final = deseadas.map(u => porUri.get(u) || { uri: u, nombre: "(no disponible)", artistas: [], disponible: false });
+  // Comprueba que Spotify haya dejado la lista como se pidió, en vez de darlo por hecho.
+  let coincide = await coincideConSpotify(playlist.id, final);
+  if (!coincide) { await esperar(3000); coincide = await coincideConSpotify(playlist.id, final); }
+  if (!coincide) {
+    localStorage.removeItem("cache3_" + playlist.id);
+    return { error: "Spotify recibió los cambios, pero la lista no quedó en el orden pedido. Vuelve a cargarla y aplícala de nuevo." };
+  }
+  guardarCache(playlist.id, await instantanea(playlist.id), final);
   const texto = "Listo. En Spotify desactiva el modo aleatorio y reproduce la lista desde la primera canción.";
   return { ok, texto };
 }
@@ -729,6 +747,9 @@ const textoMuchas = n => `Para conservar las fechas en que se agregaron las canc
 async function aplicarPreparada(v, avance, permitirMuchas) {
   const r = await aplicarUris(v.playlist, v.canciones, v.orden.map(i => v.canciones[i].uri), avance, v.snapshot,
                               { conservar: conservarFechas(), permitirMuchas });
+  const res = leer("resultados", {});
+  res[v.playlist.id] = { t: Date.now(), r: r.necesita ? `no se tocó: necesitaba ${r.necesita} llamadas` : r.error || "aplicado" };
+  guardar("resultados", res);
   if (!r.error) {
     const re = leer("reordenadas", {}); re[v.playlist.id] = Date.now(); guardar("reordenadas", re);
     if (v.localPrimera) {   // se guarda en el historial solo si el reordenamiento se aplicó
@@ -792,6 +813,28 @@ function pistasDeHistorial(h) {
   }
   return m;
 }
+async function copiarDiagnostico() {
+  const { playlist, canciones, fechas, orden, snapshot } = vista, h = historial(), f = t => t ? fechaLegible(t) : "nunca";
+  const nuevo = new Map(orden.map((i, n) => [i, n + 1]));
+  const porTitulo = new Map();
+  for (const e of Object.values(h.plays)) { const k = nombreBase(e.n); if (!porTitulo.has(k)) porTitulo.set(k, []); porTitulo.get(k).push(e); }
+  const ult = leer("resultados", {})[playlist.id];
+  const l = [`Diagnóstico ${document.querySelector("#version").textContent} · «${playlist.nombre}» · ${canciones.length} canciones · ${f(Date.now() / 1000)}`,
+    `Último reordenamiento aplicado: ${f((leer("reordenadas", {})[playlist.id] || 0) / 1000)}`,
+    `Último intento: ${ult ? f(ult.t / 1000) + " · " + ult.r : "sin datos"}`,
+    `Conservar fechas: ${conservarFechas() ? "sí" : "no"} · movimientos necesarios: ${planBloques(orden).length} · versión de la lista: ${snapshot ? "sí" : "no"}`,
+    `ListenBrainz: ${h.lbUsuario ? "conectado" : "no"} · última escucha: ${f(h.lbDesde)}`, "", "Primeras 20 canciones como están ahora en Spotify:"];
+  canciones.slice(0, 20).forEach((c, i) => {
+    const tipo = !c.uri ? "vacía" : c.uri.startsWith("spotify:local:") ? "archivo local" : c.disponible === false ? "no disponible" : "Spotify";
+    l.push(`${i + 1}. ${c.nombre} | ${c.artistas.join(" + ")} | ${tipo} | última: ${f(fechas[i])} | pasa al ${nuevo.get(i)}`);
+    const otras = (porTitulo.get(nombreBase(c.nombre)) || []).slice(0, 4).map(e => `${e.n} / ${e.a} (${f(e.t[e.t.length - 1])})`);
+    l.push("   en el historial: " + (otras.join("; ") || "nada con ese nombre"));
+  });
+  const texto = l.join("\n");
+  $("diag").value = texto; $("diag").classList.remove("oculto");
+  try { await navigator.clipboard.writeText(texto); mensaje("m1", "Diagnóstico copiado. Pégalo en el chat con Claude.", "ok"); }
+  catch { $("diag").select(); mensaje("m1", "Selecciona y copia el texto del recuadro.", ""); }
+}
 async function verVista(p) {
   mensaje("m1", "Leyendo la playlist y tu historial…");
   await seguro(async () => {
@@ -800,6 +843,7 @@ async function verVista(p) {
     const { canciones, fechas, orden, primeraVez, sinCambios } = v;
     if (canciones.length < 2) return mensaje("m1", "La playlist tiene menos de 2 canciones; no hay nada que ordenar.", "err");
     vista = v;
+    $("diag").classList.add("oculto");
     $("elegir").classList.add("oculto"); $("vista").classList.remove("oculto");
     $("vNombre").textContent = p.nombre;
     const noDisp = canciones.filter(c => c.disponible === false).length;
