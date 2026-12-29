@@ -42,7 +42,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 22</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 23</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -73,6 +73,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
         <div class="fila" style="justify-content:space-between"><h2 id="vNombre" style="margin:0"></h2>
           <button class="sec" onclick="volver()">← Otra</button></div>
         <p id="vResumen" class="sub"></p>
+        <div id="vIguales"></div>
         <div class="tabla"><table><tbody id="vFilas"></tbody></table></div>
         <button id="bAplicar" onclick="aplicar()">Aplicar este orden en Spotify</button>
         <p class="sub">Antes se guarda una copia del orden actual en este dispositivo.</p>
@@ -311,12 +312,15 @@ async function cancionesDe(pid) {
 const claveNombre = (artista, cancion) => (artista || "").trim().toLowerCase() + "\u0001" + (cancion || "").trim().toLowerCase();
 // Clave más tolerante: primer artista y nombre sin "- Remastered", "(feat. …)", tildes, etc.
 const claveSuelta = (artista, nombre) => artistaPrincipal(artista).normalize("NFD").replace(/[\u0300-\u036f]/g, "") + "\u0001" + nombreBase(nombre);
-function anotar(h, uri, artista, nombre, ts, isrc) {
+const sinTildes = t => (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+const partesArtista = a => [...new Set(sinTildes(a).split(/,|&| feat\.? | ft\.? | x | y | con /).map(x => x.trim()).filter(Boolean))];
+function anotar(h, uri, artista, nombre, ts, isrc, todos) {
   if (!ts) return;
   const mayor = (m, k) => { if (k && ts > (m[k] || 0)) m[k] = ts; };
   mayor(h.porUri, uri);
   mayor(h.porIsrc, isrc);
-  if (nombre) { mayor(h.porNombre, claveNombre(artista, nombre)); mayor(h.porSuelta, claveSuelta(artista, nombre)); }
+  if (nombre) { mayor(h.porNombre, claveNombre(artista, nombre)); mayor(h.porSuelta, claveSuelta(artista, nombre));
+    for (const a of partesArtista(todos)) mayor(h.porSuelta, a + "\u0001" + nombreBase(nombre)); }
   contar(h, uri, artista, nombre, ts);
 }
 
@@ -375,6 +379,8 @@ async function guardarHistorial(h) { H = h; await idbOp("readwrite", st => st.pu
 function migrarHistorial(h) {
   h = h || { porUri: {}, porNombre: {}, lbUsuario: "", lbDesde: 0, lbTotal: 0 };
   if (!h.plays) { h.plays = {}; h.lbDesde = 0; h.lbTotal = 0; h.conteoDesde = Date.now(); }  // vuelve a descargar ListenBrainz para contar
+  h.alias = h.alias || {}; h.noAlias = h.noAlias || {};
+  if (!h.releido23) { h.releido23 = true; h.lbDesde = 0; h.lbTotal = 0; }  // versión 23: se releen todos los artistas de cada escucha
   if (!h.releido21) {
     // Versión 21: se vuelve a leer todo ListenBrainz (podían faltar escuchas que llegaron con retraso)
     // y se rehace el índice por nombre, que ahora también ignora las tildes del artista.
@@ -426,7 +432,7 @@ async function actualizarListenBrainz(h, avance) {
       if (ts <= limite) { llego = true; continue; }
       const m = x.track_metadata || {};
       const info = m.additional_info || {};
-      anotar(h, uriDeEscucha(m), (info.artist_names || [])[0] || m.artist_name, m.track_name, ts, info.isrc);
+      anotar(h, uriDeEscucha(m), (info.artist_names || [])[0] || m.artist_name, m.track_name, ts, info.isrc, m.artist_name);
       if (ts > h.lbDesde) nuevas++;
       masReciente = Math.max(masReciente, ts);
     }
@@ -447,7 +453,7 @@ async function actualizarHistorial(avance) {
     const datos = await spotify("GET", "/me/player/recently-played?limit=50");
     for (const x of datos.items || []) {
       const t = x.track || x.item;
-      if (t && t.uri) anotar(h, t.uri, ((t.artists || [])[0] || {}).name, t.name, Math.floor(Date.parse(x.played_at) / 1000), (t.external_ids || {}).isrc);
+      if (t && t.uri) anotar(h, t.uri, ((t.artists || [])[0] || {}).name, t.name, Math.floor(Date.parse(x.played_at) / 1000), (t.external_ids || {}).isrc, (t.artists || []).map(a => a.name).join(", "));
     }
   } catch (e) { if (e instanceof SinSesion) throw e; avisos.push("No pude leer tus reproducciones recientes de Spotify: " + e.message); }
   let nuevas = 0;
@@ -469,7 +475,43 @@ function ultimaVez(c, h) {
   for (const a of c.artistas.slice(0, 3)) {
     mejor = Math.max(mejor, h.porNombre[claveNombre(a, c.nombre)] || 0, h.porSuelta[claveSuelta(a, c.nombre)] || 0);
   }
+  for (const k of h.alias[c.uri] || []) {   // canciones que confirmaste como la misma
+    const t = (h.plays[k] || { t: [] }).t;
+    mejor = Math.max(mejor, t[t.length - 1] || 0);
+  }
   return mejor;
+}
+// A veces la playlist guarda una edición y Spotify reproduce otra con distinto título o artista. Busca escuchas recientes
+// que no corresponden a ninguna canción de la lista y se parecen a una de ella, para que el usuario confirme.
+function posiblesIguales(canciones, fechas, h) {
+  const palabras = n => nombreBase(n).split(" ").filter(x => x.length >= 4).map(x => x.slice(0, 5));
+  const deLista = new Set(), uris = new Set();
+  for (const c of canciones) {
+    if (c.uri) uris.add(c.uri); if (c.uriAlt) uris.add(c.uriAlt);
+    for (const a of c.artistas) for (const x of [artistaPrincipal(sinTildes(a)), ...partesArtista(a)]) deLista.add(x + "\u0001" + nombreBase(c.nombre));
+  }
+  const usadas = new Set(Object.values(h.alias).flat()), desde = Date.now() / 1000 - 60 * 24 * 3600, sueltas = [];
+  for (const [k, e] of Object.entries(h.plays)) {
+    const t = e.t[e.t.length - 1] || 0;
+    if (t < desde || usadas.has(k) || uris.has(e.u) || partesArtista(e.a).some(a => deLista.has(a + "\u0001" + nombreBase(e.n)))) continue;
+    sueltas.push({ k, n: e.n, a: e.a, t, base: nombreBase(e.n), pal: palabras(e.n), art: new Set(partesArtista(e.a)) });
+  }
+  const res = [];
+  canciones.forEach((c, i) => {
+    if (!c.uri || c.disponible === false) return;
+    const base = nombreBase(c.nombre), pal = palabras(c.nombre), arts = c.artistas.flatMap(partesArtista), no = h.noAlias[c.uri] || [];
+    let mejor = null;
+    for (const s of sueltas) {
+      if (s.t <= fechas[i] || no.includes(s.k)) continue;
+      const mismoArtista = arts.some(a => s.art.has(a)), comunes = pal.filter(x => s.pal.includes(x)).length;
+      const puntos = base && base === s.base ? 2 : mismoArtista && comunes ? 1 + comunes / Math.max(pal.length, s.pal.length) : 0;
+      if (puntos && (!mejor || puntos > mejor.puntos || (puntos === mejor.puntos && s.t > mejor.s.t))) mejor = { i, s, puntos };
+    }
+    if (mejor) res.push(mejor);
+  });
+  // Cada escucha se propone para una sola canción: la que más se parece.
+  const vistas = new Set();
+  return res.sort((a, b) => b.puntos - a.puntos || a.i - b.i).filter(x => !vistas.has(x.s.k) && vistas.add(x.s.k)).sort((a, b) => a.i - b.i);
 }
 
 function fechaLegible(ts) {
@@ -726,7 +768,9 @@ function contarMarcadas() {
 // Lee una playlist y calcula su nuevo orden con el historial ya actualizado.
 async function preparar(p, h) {
   const snapshot = await instantanea(p.id);
-  const canciones = await cancionesConCache(p.id, snapshot);
+  return componer(p, await cancionesConCache(p.id, snapshot), snapshot, h);
+}
+function componer(p, canciones, snapshot, h) {
   const fechas = canciones.map(c => ultimaVez(c, h));
   // Spotify no registra cuándo suenan los archivos locales. Si la lista empieza con uno, se da por hecho
   // que acaba de sonar (la escuchaste desde el principio) y se le pone la hora actual.
@@ -738,7 +782,7 @@ async function preparar(p, h) {
   }
   const primeraVez = !leer("reordenadas", {})[p.id];
   const orden = calcularOrden(fechas, primeraVez, canciones.map(c => c.disponible));
-  return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, localPrimera, sinCambios: orden.every((v, i) => v === i) };
+  return { playlist: p, canciones, fechas, orden, snapshot, primeraVez, localPrimera, iguales: posiblesIguales(canciones, fechas, h), sinCambios: orden.every((v, i) => v === i) };
 }
 
 const conservarFechas = () => leer("conservarFechas", true);
@@ -781,6 +825,7 @@ async function reordenarVarias(automatico) {
       mostrarAvance(`«${p.nombre}»: leyendo…`);
       try {
         const v = await preparar(p, h);
+        if (v.iguales.length) lineas.push(`• «${p.nombre}»: ${v.iguales.length} ${v.iguales.length === 1 ? "canción sonó" : "canciones sonaron"} con otro nombre. Toca el nombre de la lista para confirmar.`);
         if (v.canciones.length < 2 || v.sinCambios) {
           const re = leer("reordenadas", {}); re[p.id] = Date.now(); guardar("reordenadas", re);
           lineas.push(`✓ «${p.nombre}»: ya estaba en orden.`); continue;
@@ -835,34 +880,49 @@ async function copiarDiagnostico() {
   try { await navigator.clipboard.writeText(texto); mensaje("m1", "Diagnóstico copiado. Pégalo en el chat con Claude.", "ok"); }
   catch { $("diag").select(); mensaje("m1", "Selecciona y copia el texto del recuadro.", ""); }
 }
+function pintarVista(v) {
+  const p = v.playlist, h = historial(), { canciones, fechas, orden, primeraVez, sinCambios } = v;
+  vista = v;
+  $("diag").classList.add("oculto");
+  $("elegir").classList.add("oculto"); $("vista").classList.remove("oculto");
+  $("vNombre").textContent = p.nombre;
+  const noDisp = canciones.filter(c => c.disponible === false).length;
+  const nunca = fechas.filter((f, i) => !f && canciones[i].disponible !== false).length;
+  let r = `${canciones.length} canciones. `;
+  if (nunca) r += `${nunca} sin reproducciones registradas van al principio, ${primeraVez ? "mezcladas al azar" : "en el orden que ya tenían"}. `;
+  if (noDisp) r += `${noDisp} ya no ${noDisp === 1 ? "está disponible" : "están disponibles"} en Spotify y ${noDisp === 1 ? "va" : "van"} al final. `;
+  if (sinCambios) r += "La playlist ya está en este orden.";
+  $("vResumen").textContent = r;
+  $("vFilas").innerHTML = orden.map((i, n) => { const c = canciones[i];
+    return `<tr><td class="n">${n + 1}</td><td>${esc(c.nombre)}<br><span class="sub">${esc(c.artistas[0] || "")}</span></td><td class="f">${c.disponible === false ? '<span class="err">no disponible</span>' : esc(fechaLegible(fechas[i]))}</td></tr>`; }).join("");
+  $("bAplicar").disabled = sinCambios;
+  const parecidas = pistasDeHistorial(h);
+  $("vFilas").querySelectorAll("tr").forEach((tr, n) => {   // "nunca", pero hay algo con el mismo nombre en el historial
+    const i = orden[n], c = canciones[i], otros = !fechas[i] && c.uri && parecidas.get(nombreBase(c.nombre));
+    if (otros) tr.cells[2].innerHTML += `<br><span class="sub">en tu historial: ${esc(otros.slice(0, 2).join("; "))}</span>`;
+  });
+  $("vIguales").innerHTML = v.iguales.length ? `<div class="msg"><b>¿Son la misma canción?</b> Spotify registró estas escuchas con otro título o artista. Confirma y la página lo recordará.` +
+    v.iguales.slice(0, 20).map((x, n) => { const c = canciones[x.i];
+      return `<div style="margin-top:12px"><b>${esc(c.nombre)}</b> · ${esc(c.artistas.join(", "))}<br><span class="sub">sonó como: ${esc(x.s.n)} · ${esc(x.s.a)} (${esc(fechaLegible(x.s.t))})</span><br>
+        <button class="sec" onclick="confirmarIgual(${n}, true)">Sí</button> <button class="sec" onclick="confirmarIgual(${n}, false)">No</button></div>`; }).join("") + `</div>` : "";
+}
+async function confirmarIgual(n, si) {
+  const v = vista, x = v && v.iguales[n];
+  if (!x) return;
+  const h = historial(), donde = si ? h.alias : h.noAlias, uri = v.canciones[x.i].uri;
+  donde[uri] = [...(donde[uri] || []), x.s.k];
+  pintarVista(componer(v.playlist, v.canciones, v.snapshot, h));
+  await seguro(() => guardarHistorial(h), "m1");
+}
 async function verVista(p) {
   mensaje("m1", "Leyendo la playlist y tu historial…");
   await seguro(async () => {
     const { h, nuevas, avisos } = await actualizarHistorial(t => mensaje("m1", t));
     const v = await preparar(p, h);
-    const { canciones, fechas, orden, primeraVez, sinCambios } = v;
-    if (canciones.length < 2) return mensaje("m1", "La playlist tiene menos de 2 canciones; no hay nada que ordenar.", "err");
-    vista = v;
-    $("diag").classList.add("oculto");
-    $("elegir").classList.add("oculto"); $("vista").classList.remove("oculto");
-    $("vNombre").textContent = p.nombre;
-    const noDisp = canciones.filter(c => c.disponible === false).length;
-    const nunca = fechas.filter((f, i) => !f && canciones[i].disponible !== false).length;
-    let r = `${canciones.length} canciones. `;
-    if (nunca) r += `${nunca} sin reproducciones registradas van al principio, ${primeraVez ? "mezcladas al azar" : "en el orden que ya tenían"}. `;
-    if (noDisp) r += `${noDisp} ya no ${noDisp === 1 ? "está disponible" : "están disponibles"} en Spotify y ${noDisp === 1 ? "va" : "van"} al final. `;
-    if (sinCambios) r += "La playlist ya está en este orden.";
-    $("vResumen").textContent = r;
-    $("vFilas").innerHTML = orden.map((i, n) => { const c = canciones[i];
-      return `<tr><td class="n">${n + 1}</td><td>${esc(c.nombre)}<br><span class="sub">${esc(c.artistas[0] || "")}</span></td><td class="f">${c.disponible === false ? '<span class="err">no disponible</span>' : esc(fechaLegible(fechas[i]))}</td></tr>`; }).join("");
-    $("bAplicar").disabled = sinCambios;
+    if (v.canciones.length < 2) return mensaje("m1", "La playlist tiene menos de 2 canciones; no hay nada que ordenar.", "err");
+    pintarVista(v);
     const hace24 = Date.now() / 1000 - 24 * 3600;
-    const parecidas = pistasDeHistorial(h);
-    $("vFilas").querySelectorAll("tr").forEach((tr, n) => {   // "nunca", pero hay algo con el mismo nombre en el historial
-      const i = orden[n], c = canciones[i], otros = !fechas[i] && c.uri && parecidas.get(nombreBase(c.nombre));
-      if (otros) tr.cells[2].innerHTML += `<br><span class="sub">en tu historial: ${esc(otros.slice(0, 2).join("; "))}</span>`;
-    });
-    const recientes = fechas.filter(f => f > hace24).length;
+    const recientes = v.fechas.filter(f => f > hace24).length;
     const extra = [h.lbUsuario ? `ListenBrainz: ${nuevas} escuchas nuevas descargadas.` : "",
                    `${recientes} ${recientes === 1 ? "canción de esta lista sonó" : "canciones de esta lista sonaron"} en las últimas 24 horas.`, ...avisos].filter(Boolean).join("\n");
     mensaje("m1", extra, avisos.length ? "err" : "");
