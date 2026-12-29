@@ -48,7 +48,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 27</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 28</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -1074,12 +1074,18 @@ async function actualizarTop50(h, forzar) {
   return { cambio: true, id: cfg.id };
 }
 
+let topCompleto = false;   // muestra las 50 o solo las 10 primeras
+function alternarTop() {
+  topCompleto = !topCompleto; pintarTop();
+  if (!topCompleto) $("topLista").scrollIntoView({ block: "start" });
+}
 function pintarTop() {
   const h = historial(), cfg = leer("top50", { activo: false });
   $("topActivo").checked = !!cfg.activo;
-  const top = masEscuchadas(h, 10);
+  const todas = masEscuchadas(h, 50), top = topCompleto ? todas : todas.slice(0, 10);
   $("topLista").innerHTML = top.length ? "<table><tbody>" + top.map((e, i) =>
-    `<tr><td class="n">${i + 1}</td><td>${esc(e.n)}<br><span class="sub">${esc(e.a)}</span></td><td class="f">${e.t.length} veces</td></tr>`).join("") + "</tbody></table>"
+    `<tr><td class="n">${i + 1}</td><td>${esc(e.n)}<br><span class="sub">${esc(e.a)}</span></td><td class="f">${e.t.length} ${e.t.length === 1 ? "vez" : "veces"}</td></tr>`).join("") + "</tbody></table>" +
+    (todas.length > 10 ? `<button class="sec" style="width:100%;margin-top:12px" onclick="alternarTop()">${topCompleto ? "Ver solo las 10 primeras" : `Ver las ${todas.length}`}</button>` : "")
     : '<p class="sub">Todavía no hay reproducciones contadas. Importa tu historial abajo o conecta ListenBrainz.</p>';
   $("topEstado").textContent = cfg.actualizada ? `Última actualización de la playlist: ${new Date(cfg.actualizada).toLocaleString("es")}.` : "";
 }
