@@ -44,7 +44,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 25</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 26</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -77,12 +77,12 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
         <p id="vResumen" class="sub"></p>
         <p class="sub">Si ya escuchaste alguna de las primeras 10 y sigue arriba, marca «Ya la escuché»: al aplicar pasará al final.</p>
         <div class="tabla"><table><tbody id="vFilas"></tbody></table></div>
-        <button id="bAplicar" onclick="aplicar()">Aplicar este orden en Spotify</button>
         <p class="sub">Antes se guarda una copia del orden actual en este dispositivo.</p>
         <button class="sec" onclick="copiarDiagnostico()">Copiar diagnóstico</button>
         <textarea id="diag" class="oculto" readonly rows="8" style="width:100%;margin-top:10px;font-size:12px;box-sizing:border-box"></textarea>
+        <div id="barraVista" class="barra"><button id="bAplicar" onclick="aplicar()">Aplicar este orden en Spotify</button></div>
       </div>
-      <div id="m1"></div>
+      <div id="zonaM1"><div id="m1" class="mVarias"></div></div>
     </section>
 
     <section id="p2" class="panel oculto">
@@ -845,6 +845,7 @@ function pintarVista(v) {
   vista = v;
   $("diag").classList.add("oculto");
   $("elegir").classList.add("oculto"); $("vista").classList.remove("oculto");
+  $("barraVista").prepend($("m1"));   // los mensajes van junto al botón, siempre a la vista
   $("vNombre").textContent = p.nombre;
   const noDisp = canciones.filter(c => c.disponible === false).length;
   const nunca = fechas.filter((f, i) => !f && canciones[i].disponible !== false).length;
@@ -882,12 +883,14 @@ async function verVista(p) {
     const hace24 = Date.now() / 1000 - 24 * 3600;
     const recientes = v.fechas.filter(f => f > hace24).length;
     const extra = [h.lbUsuario ? `ListenBrainz: ${nuevas} escuchas nuevas descargadas.` : "",
-                   `${recientes} ${recientes === 1 ? "canción de esta lista sonó" : "canciones de esta lista sonaron"} en las últimas 24 horas.`, ...avisos].filter(Boolean).join("\n");
-    mensaje("m1", extra, avisos.length ? "err" : "");
+                   `${recientes} ${recientes === 1 ? "canción de esta lista sonó" : "canciones de esta lista sonaron"} en las últimas 24 horas.`, ].filter(Boolean).join(" ");
+    $("vResumen").textContent += " " + extra;
+    mensaje("m1", avisos.join("\n"), "err");
+    window.scrollTo(0, 0);
   }, "m1");
 }
 
-function volver() { vista = null; $("vista").classList.add("oculto"); $("elegir").classList.remove("oculto"); mensaje("m1", ""); }
+function volver() { vista = null; $("zonaM1").append($("m1")); $("vista").classList.add("oculto"); $("elegir").classList.remove("oculto"); mensaje("m1", ""); }
 
 async function aplicar() {
   if (!vista) return;
