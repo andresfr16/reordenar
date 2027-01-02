@@ -48,7 +48,7 @@ td.n{color:var(--sub);width:40px;text-align:right}td.f{color:var(--sub);white-sp
 <main>
   <div class="fila" style="justify-content:space-between">
     <div><h1>Reordenar playlists</h1>
-    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 28</span></div></div>
+    <div class="sub">Primero lo que llevas más tiempo sin escuchar; al final, lo más reciente. <span id="version" style="opacity:.6">· versión 29</span></div></div>
   </div>
   <div id="aviso"></div>
 
@@ -537,6 +537,21 @@ function planDeMovimientos(orden) {
 
 // Igual que planDeMovimientos, pero mueve juntas las canciones que ya van seguidas
 // (por ejemplo, las que escuchaste en orden desde el principio): una llamada por bloque.
+const MAX_BLOQUE = 100;   // Spotify no acepta mover más de 100 canciones por llamada
+// Qué bloques dejar quietos para gastar el mínimo de llamadas: la subsecuencia creciente de mayor peso,
+// donde cada bloque pesa las llamadas que costaría moverlo (y, a igualdad, sus canciones).
+function quietasPorPeso(rango, largos) {
+  const n = rango.length, peso = largos.map(l => Math.ceil(l / MAX_BLOQUE) * 1e5 + l), mejor = new Array(n), previo = new Array(n).fill(-1);
+  let fin = -1;
+  for (let i = 0; i < n; i++) {
+    mejor[i] = peso[i];
+    for (let j = 0; j < i; j++) if (rango[j] < rango[i] && mejor[j] + peso[i] > mejor[i]) { mejor[i] = mejor[j] + peso[i]; previo[i] = j; }
+    if (fin < 0 || mejor[i] > mejor[fin]) fin = i;
+  }
+  const res = new Set();
+  for (; fin !== -1; fin = previo[fin]) res.add(fin);
+  return res;
+}
 function planBloques(orden) {
   const bloques = [];
   for (const o of orden) { const b = bloques[bloques.length - 1]; if (b && b.inicio + b.largo === o) b.largo++; else bloques.push({ inicio: o, largo: 1 }); }
@@ -545,7 +560,7 @@ function planBloques(orden) {
   const ordenB = bloques.map(b => b.id), largos = actual.map(b => b.largo);
   const rango = new Array(ordenB.length);
   ordenB.forEach((id, r) => { rango[id] = r; });
-  const colocadas = quietas(rango), lista = actual.map(b => b.id), movs = [];
+  const colocadas = quietasPorPeso(rango, largos), lista = actual.map(b => b.id), movs = [];
   const posicion = k => { let s = 0; for (let i = 0; i < k; i++) s += largos[lista[i]]; return s; };
   ordenB.forEach((id, r) => {
     if (colocadas.has(id)) return;
@@ -555,12 +570,24 @@ function planBloques(orden) {
     for (let j = r - 1; j >= 0; j--) if (colocadas.has(ordenB[j])) { anterior = ordenB[j]; break; }
     const destino = anterior === null ? 0 : lista.indexOf(anterior) + 1, hacia = posicion(destino);
     lista.splice(destino, 0, id);
-    if (destino !== pos) movs.push([desde, hacia < desde ? hacia : hacia + largos[id], largos[id]]);
+    if (destino !== pos) for (let hecho = 0; hecho < largos[id]; hecho += MAX_BLOQUE) {
+      const trozo = Math.min(MAX_BLOQUE, largos[id] - hecho);
+      // Hacia atrás, cada trozo va después del anterior; hacia adelante, el siguiente queda siempre en «desde».
+      movs.push(hacia < desde ? [desde + hecho, hacia + hecho, trozo] : [desde, hacia + largos[id], trozo]);
+    }
     colocadas.add(id);
   });
   return movs;
 }
 
+// Mueve un bloque; si a Spotify le parece demasiado largo (el límite no está documentado), lo parte en dos.
+async function moverBloque(pid, desde, antes, largo) {
+  try { return await spotify("PUT", `/playlists/${pid}/items`, { range_start: desde, insert_before: antes, range_length: largo }); }
+  catch (e) { if (largo < 2 || !/range_length/.test(e.message)) throw e; }
+  const a = largo >> 1, atras = antes < desde;
+  await moverBloque(pid, desde, antes, a);
+  await moverBloque(pid, atras ? desde + a : desde, atras ? antes + a : antes, largo - a);
+}
 function ordenPorUris(actuales, deseadas) {
   const libres = new Map();
   actuales.forEach((c, i) => { if (!libres.has(c.uri)) libres.set(c.uri, []); libres.get(c.uri).push(i); });
@@ -609,7 +636,7 @@ async function reescribirAlrededor(pid, actuales, deseadas, avance) {
   const fijasAhora = actuales.filter(c => esFija(c.uri));
   const orden = ordenPorUris(fijasAhora, deseadas.filter(esFija));
   for (const [ini, antes, largo] of planBloques(orden)) {
-    await spotify("PUT", `/playlists/${pid}/items`, { range_start: ini, insert_before: antes, range_length: largo });
+    await moverBloque(pid, ini, antes, largo);
   }
   // 3. Inserta las demás alrededor de las fijas, en bloques de 100.
   const total = deseadas.filter(u => !esFija(u)).length;
@@ -664,7 +691,7 @@ async function aplicarUris(playlist, actuales, deseadas, avance, snapshot, opcio
       }
     } else {
       for (let n = 0; n < movs.length; n++) {
-        await spotify("PUT", `/playlists/${playlist.id}/items`, { range_start: movs[n][0], insert_before: movs[n][1], range_length: movs[n][2] });
+        await moverBloque(playlist.id, ...movs[n]);
         avance(`Moviendo… ${n + 1} de ${movs.length}`);
       }
     }
